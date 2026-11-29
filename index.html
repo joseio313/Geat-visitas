@@ -2991,7 +2991,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='289';
+  var CURRENT_VERSION='290';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -6411,8 +6411,9 @@ async function renderAgendaCerrador(){
       _sinCeo(sb.from('agenda_personal').select('id,lead_id,tipo,tipo_original,titulo,nota,fecha_programada,completada,nota_resultado'))
         .eq('colaborador',yo).eq('activo',true).not('lead_id','is',null).not('tipo','ilike','visita%')
         .gte('fecha_programada',ws.toISOString()).lt('fecha_programada',we.toISOString()).order('fecha_programada').limit(500),
-      sb.from('leads').select(CER_LCOLS).eq('cerrador',yo).not('fecha_reserva','is',null).limit(500),
-      sb.from('leads').select(CER_LCOLS).eq('cerrador',yo).in('estado',['visita_realizada','en_seguimiento']).limit(1000)
+      /* v290: también las reservadas SIN fecha_reserva (informes con "reservó en octubre", sin día). */
+      sb.from('leads').select(CER_LCOLS).eq('cerrador',yo).or('estado.eq.reservado,fecha_reserva.not.is.null').limit(500),
+      sb.from('leads').select(CER_LCOLS).eq('cerrador',yo).in('estado',['visita_realizada','en_seguimiento','reservado']).limit(1000)
     ]);
     [rVis,rReu,rRes,rUrg].forEach(function(r){if(r.error)throw r.error;});
     /* Visitas de DOS fuentes. Medido el 27-nov-2026: desde octubre casi todas las
@@ -6458,15 +6459,15 @@ async function renderAgendaCerrador(){
     }
     /* urgentes: último contacto (historial) y tareas abiertas */
     const urgIds=urgL.map(function(l){return l.id;});
-    let ultimo={}, abiertas={};
+    let ultimo={}, abiertas={}, sinFecha={};
     if(urgIds.length){
       const[rh,ra]=await Promise.all([
         sb.from('historial_lead').select('lead_id,fecha_actividad').in('lead_id',urgIds).order('fecha_actividad',{ascending:false}).limit(1000),
-        sb.from('agenda_personal').select('lead_id').in('lead_id',urgIds).eq('activo',true).eq('completada',false).limit(1000)
+        sb.from('agenda_personal').select('lead_id,fecha_programada').in('lead_id',urgIds).eq('activo',true).eq('completada',false).limit(1000)
       ]);
       if(rh.error)throw rh.error; if(ra.error)throw ra.error;
       (rh.data||[]).forEach(function(h){if(h.fecha_actividad&&!ultimo[h.lead_id])ultimo[h.lead_id]=h.fecha_actividad;});
-      (ra.data||[]).forEach(function(a){abiertas[a.lead_id]=true;});
+      (ra.data||[]).forEach(function(a){abiertas[a.lead_id]=true;if(!a.fecha_programada)sinFecha[a.lead_id]=true;});
     }
     const urg=[];
     urgL.forEach(function(l){
@@ -6476,6 +6477,11 @@ async function renderAgendaCerrador(){
         if(dias!=null&&dias>CER_DIAS_SIN_CONTACTO)urg.push({l:l,motivo:'Visitó y no decidió · '+dias+' días sin contacto'});
       }else if(l.estado==='en_seguimiento'&&!abiertas[l.id]){
         urg.push({l:l,motivo:'En seguimiento sin próxima acción'});
+      }else if(l.estado==='reservado'&&(!abiertas[l.id]||sinFecha[l.id])){
+        /* v290: reservas que piden acción. Hoy la base no admite tareas sin fecha
+           fuera de las del CEO (CHECK agenda_personal_fecha_o_ceo_chk); el caso
+           "sin fecha" queda cubierto por si ese CHECK cambia. */
+        urg.push({l:l,motivo:!abiertas[l.id]?'Reserva sin próxima acción':'Reserva con tarea sin fecha'});
       }
     });
     /* 4 números del mes (Bolivia). Contratos por fecha_contrato (v240). */
