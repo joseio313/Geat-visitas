@@ -2991,7 +2991,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='290';
+  var CURRENT_VERSION='291';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -14472,6 +14472,7 @@ function _capReset(){
   const b=document.getElementById('cap-btn');if(b){b.disabled=false;b.textContent='Leer capturas';}
   document.querySelectorAll('#modalNewLead .cap-tag').forEach(function(t){t.remove();});
   document.querySelectorAll('#modalNewLead .cap-need').forEach(function(t){t.classList.remove('cap-need');});
+  document.querySelectorAll('#modalNewLead .cap-extra').forEach(function(t){t.remove();}); /* v291: aviso de mezcla, ciudad y anuncio */
 }
 function _capAgregar(files){
   const arr=Array.from(files||[]).filter(function(f){return f&&/^image\//.test(f.type);});
@@ -14589,23 +14590,70 @@ function _capFechaContacto(fecha,hora,ahoraIso){
   if(v>_dtLocalBolivia(ahora))return null; /* nunca una hora futura (el campo tiene max=ahora) */
   return {v:v,rev:rev};
 }
+/* v291 - texto chico debajo de un campo (o aviso arriba del formulario). Se borra en _capReset. */
+function _capExtra(despuesDe,html,estilo){
+  const ref=document.getElementById(despuesDe);if(!ref||!ref.parentNode)return;
+  const e=document.createElement('div');e.className='form-help cap-extra';if(estilo)e.style.cssText=estilo;e.innerHTML=html;
+  ref.parentNode.insertBefore(e,ref.nextSibling);
+}
+/* v291 - Departamento: el select nl-ciudad es el catalogo de 25 localidades (departamentos_bolivia).
+   1) si la ciudad que dijo el cliente esta en el catalogo (y es del mismo departamento), va esa: es lo que define la cobertura;
+   2) si no, el departamento (Chuquisaca y Beni figuran como Sucre y Trinidad -> REVISAR).
+   Devuelve true/'revisar' si selecciono algo, false si no. */
+function _capDepto(depto,ciudad){
+  const sel=document.getElementById('nl-ciudad');if(!sel)return false;
+  const n=function(x){return String(x||'').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');};
+  const opt=function(nom){const k=n(nom);if(!k)return null;return Array.from(sel.options).find(function(o){return o.value&&o.value!==_CIUDAD_OTRA&&o.value!==_CIUDAD_NO_INDICA&&n(o.value)===k;})||null;};
+  const dep=n(depto);
+  let o=null,rev=false;
+  const c=(departamentos||[]).find(function(x){return n(x.nombre)===n(ciudad);});
+  if(c&&(!dep||n(c.grupo)===dep||n(c.nombre)===dep))o=opt(c.nombre);
+  if(!o&&dep){
+    const ALIAS={chuquisaca:'Sucre',beni:'Trinidad'};
+    if(ALIAS[dep]){o=opt(ALIAS[dep]);rev=true;}else o=opt(depto);
+  }
+  if(!o)return false;
+  sel.value=o.value;_ciudadToggleOtra('nl-ciudad');
+  return rev?'revisar':true;
+}
 function _capAplicar(d){
   const set=function(id,v){const el=document.getElementById(id);if(el&&v){el.value=v;return true;}return false;};
   const nombre=_capNombre(d.nombre);
   const cel=_capCelular(d.telefono);
-  if(!nombre&&!cel){
+  const depto=String(d.departamento||'').trim(),ciudad=String(d.ciudad||'').trim(),anuncio=String(d.anuncio_texto||'').trim();
+  /* sin ningun dato del chat: mismo mensaje de v286 (la campana del captador sola no cuenta: el servidor la pone siempre) */
+  if(!nombre&&!cel&&!depto&&!ciudad&&!anuncio){
     _capMsg('No encontré un chat de WhatsApp en estas capturas. Subí capturas de la conversación con el cliente.',true);
     return;
   }
-  if(set('nl-nombre',nombre))_capMarcar('nl-nombre',true);
+  /* v291: capturas de clientes distintos -> aviso rojo arriba del formulario, sin bloquear el guardado */
+  if(d.capturas_mezcladas===true)_capExtra('nl-sec-capturas','⚠️ Estas capturas parecen de clientes distintos. Revisá antes de guardar.',
+    'color:var(--st-atrasado);border:1px solid var(--st-atrasado);border-radius:8px;padding:8px 10px;margin:0 0 12px;font-weight:600;font-size:12px');
+  /* v291: nombre vacio -> "NO DIO NOMBRE" con LEIDO (no pisa lo que ya haya escrito el usuario) */
+  if(nombre){if(set('nl-nombre',nombre))_capMarcar('nl-nombre',true);}
+  else{const en=document.getElementById('nl-nombre');if(en&&!String(en.value||'').trim()){en.value='NO DIO NOMBRE';_capMarcar('nl-nombre',true);}}
   if(cel&&set('nl-celular',cel))_capMarcar('nl-celular',true);
   /* v287: la nota NO se rellena (ni resumen ni "1er mensaje del cliente") */
   const fc=_capFechaContacto(d.primer_mensaje_fecha,d.primer_mensaje_hora);
   if(fc&&set('nl-fecha-contacto',fc.v))_capMarcar('nl-fecha-contacto',fc.rev?'revisar':true);
-  /* obligatorios: lo que siga vacio se marca COMPLETAR (ciudad y campana los elige el captador, nunca la IA) */
-  ['nl-nombre','nl-celular','nl-ciudad','nl-campana'].forEach(_capFalta);
+  /* v291: Departamento + ciudad/zona. Crear Lead no tiene campo de zona: la ciudad que no entra en el select se muestra (no se guarda) */
+  const dk=_capDepto(depto,ciudad);
+  if(dk)_capMarcar('nl-ciudad',dk);
+  if(ciudad){
+    const sv=(document.getElementById('nl-ciudad')||{}).value||'';
+    if(sv.toLowerCase()!==ciudad.toLowerCase())_capExtra('nl-ciudad-otra','Ciudad/zona que dijo el cliente: <b>'+_escPend(ciudad)+'</b>');
+  }
+  /* v291: "¿De donde vino?" - anuncio = LEIDO, campana del captador = REVISAR, sin campana = COMPLETAR */
+  const cs=document.getElementById('nl-campana');
+  const cv=d.campana_id?'c:'+d.campana_id:'';
+  if(cs&&cv&&Array.from(cs.options).some(function(o){return o.value===cv;})){
+    cs.value=cv;_capMarcar('nl-campana',d.campana_origen==='anuncio'?true:'revisar');
+  }
+  if(anuncio)_capExtra('nl-campana','📢 Anuncio en el chat: '+_escPend(anuncio),'font-style:italic');
+  /* v291: COMPLETAR solo en Departamento y "¿De donde vino?" */
+  ['nl-ciudad','nl-campana'].forEach(_capFalta);
   if(cel)checkDuplicate(cel);  /* flujo v283 intacto: aviso Abrir ficha / Reactivar */
-  _capMsg('Datos leídos. Revisá y completá lo que falta antes de guardar.');
+  _capMsg('Datos leídos. Revisá antes de guardar.');
 }
 /* v286 - Ctrl+V: listener a nivel document SOLO con el modal Crear Lead abierto.
    Sin imagen en el portapapeles no hace nada ni preventDefault (pegar texto sigue igual). */
