@@ -140,6 +140,17 @@ ya visito, "No asistio" SOLO da de baja la cita: no vuelve a seguimiento ni se b
 `visito_oficina`. Todo resultado de visita (Asistio / No asistio / Reprogramo) pasa
 por `_visRegistrar` / `visReprogramar`, que nunca usan `completada=true`.
 
+## RESULTADO DE VISITA: DOS EFECTOS CONOCIDOS Y ACEPTADOS (4-dic-2026, v295-v297)
+- **"Asistio" cierra mas que la cita.** Si el lead pasa al cerrador, la base
+  (`fn_tarea_para_nuevo_cerrador`) completa las tareas abiertas que no son de visita,
+  incluso las futuras de la captadora (ej.: una Indagacion). Aceptado por el CEO: no
+  tocar el trigger sin orden.
+- **Desde una tarea de visita no se marca ganado ni perdido.** La ficha muestra solo
+  Asistio / No asistio / Reprogramo; ganado/perdido se marca desde la tarea que queda.
+- El selector Estado (`#fin-estado`) no ofrece las opciones "Visita ..." (v297): no
+  volver a agregarlas, completar una tarea con ese tipo marca la visita como asistida.
+- `historial_lead.etapa` es NOT NULL: todo insert la lleva y revisa `error`.
+
 ## NUNCA:
 - Hardcodear API keys
 - Devolverle a anon el SELECT de monto_contrato / monto_reserva (ver la regla de montos)
