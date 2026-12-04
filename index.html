@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='295';
+  var CURRENT_VERSION='296';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -12271,12 +12271,12 @@ async function guardarReserva(){
   try{
     const{error}=await sb.from('leads').update({estado:'reservado',monto_reserva:monto,fecha_reserva:fecha,etapa:'Reserva'}).eq('id',id);
     if(error)throw error;
-    try{
-      await sb.from('historial_lead').insert({lead_id:id,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',
-        tipo_actividad:'reserva',resultado:'reservado',nota:'💰 Reserva registrada (fecha '+fecha+')',
-        fecha_actividad:new Date().toISOString()});
-    }catch(eH){}
-    toast('✅ Reserva registrada — lead en estado Reservado');
+    /* v296 — etapa es NOT NULL: sin ella este insert fallaba en silencio */
+    const{error:eH}=await sb.from('historial_lead').insert({lead_id:id,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',
+      etapa:'Reserva',tipo_actividad:'reserva',resultado:'reservado',nota:'💰 Reserva registrada (fecha '+fecha+')',
+      fecha_actividad:new Date().toISOString()});
+    if(eH)toast('Reserva guardada, pero no quedó en el historial: '+eH.message,'error');
+    else toast('✅ Reserva registrada — lead en estado Reservado');
     closeModal('modalReserva');
     /* v156 — celebración persistida + Realtime a todo el equipo.
        v200 — se difunde m², nunca el monto. En una reserva la superficie casi
@@ -12941,14 +12941,19 @@ async function guardarReprogramarVisita(){
       }catch(eN2){}
     }
     const fA=_visFechaHora(isoAntes), fN=_visFechaHora(iso);
+    /* v296 — etapa es NOT NULL. Si el historial falla se avisa, sin cortar el
+       flujo: la visita ya quedó movida y falta el mensaje para el grupo. */
+    let _rpEH=null;
     try{
-      await sb.from('historial_lead').insert({
+      const{data:lh}=await sb.from('leads').select('etapa').eq('id',_rpVis.lead_id).single();
+      const{error}=await sb.from('historial_lead').insert({
         lead_id:_rpVis.lead_id, colaborador:cu.nombre, rol_colaborador:cu.rol||'—',
-        tipo_actividad:'reprogramar_visita',
+        etapa:(lh&&lh.etapa)||'—', tipo_actividad:'reprogramar_visita',
         nota:'🔄 Visita reprogramada: '+(fA?fA.fecha+' '+fA.hora:'—')+' → '+(fN?fN.fecha+' '+fN.hora:'—')+(nota?' · '+nota:''),
         fecha_actividad:new Date().toISOString()
       });
-    }catch(eH){}
+      _rpEH=error;
+    }catch(eH){_rpEH=eH;}
     try{registrarAuditoria('reprogramar_visita','agenda_personal',_rpVis.id,
       {lead_id:_rpVis.lead_id,antes:isoAntes,ahora:iso,visita_nro:nro||null,grupal_id:ag?ag.id:null});}catch(e){}
     _rpWaMsg=_visArmarMsg({
@@ -12967,7 +12972,8 @@ async function guardarReprogramarVisita(){
     /* la copia en memoria queda al día: si vuelve a abrir el modal sin recargar
        la ficha, el "Hoy está para" tiene que mostrar la fecha nueva */
     _rpVis.fecha_programada=iso; _rpVis.nota=nota||null; _rpVis.visita_nro=nro||_rpVis.visita_nro;
-    toast('✅ Visita reprogramada');
+    if(_rpEH)toast('Visita reprogramada, pero no quedó en el historial: '+_rpEH.message,'error');
+    else toast('✅ Visita reprogramada');
     await _visTrasReprogramar(_rpVis.lead_id,_rpVis.id); // v295
     try{renderWeek();}catch(e){}
     /* v225 — se quitó `renderMonth()`: refrescaba el grid de la pestaña "Vista mensual"
