@@ -1957,6 +1957,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
        renderAgendaCerrador(); reusa las clases cw-* de la agenda de captadoras. ══ -->
   <section id="screen-cerrador" class="screen">
     <div class="screen-title"><h1>Mi <span class="gold">agenda</span></h1></div>
+    <div id="cer-citas"></div>
     <div id="cer-kpis" class="cer-top"></div>
     <div id="cer-urg"></div>
     <div id="cer-res"></div>
@@ -2282,6 +2283,22 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
       <button class="modal-close" onclick="closeModal('modalFinalize')">×</button>
     </div>
     <div class="modal-body">
+      <!-- v295 — si la tarea que se cierra es una VISITA, esto reemplaza al
+           resto del formulario. Lo muestra _finPintarVisita(). -->
+      <div id="fin-visita" style="display:none">
+        <div class="section-title">📍 Resultado de la visita</div>
+        <div id="fin-visita-info" style="font-size:12px;line-height:1.6;margin-bottom:10px"></div>
+        <div class="form-group">
+          <label class="form-label">Nota (opcional)</label>
+          <textarea class="form-control" id="fin-visita-nota" rows="2"></textarea>
+        </div>
+        <div class="action-row" style="flex-wrap:wrap">
+          <button type="button" class="btn-primary" id="fin-vis-si" onclick="finVisita('asistio')">✅ Asistió</button>
+          <button type="button" class="btn-secondary" id="fin-vis-no" onclick="finVisita('no_asistio')">🚫 No asistió</button>
+          <button type="button" class="btn-secondary" onclick="finVisita('reprogramo')">🔄 Reprogramó</button>
+          <button type="button" class="btn-ghost" onclick="closeModal('modalFinalize')">Cancelar</button>
+        </div>
+      </div>
       <!-- v242 · GATE DE INDAGACIÓN — solo si la tarea que se está cerrando es
            tipo='Indagación'. Lo llena _finPintarGateInd() en prepareFinalize. -->
       <div id="fin-ind-gate" class="conditional-block" style="border-color:var(--st-atrasado);background:rgba(220,53,69,0.06)">
@@ -2834,7 +2851,8 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
       <div id="rv-aviso" style="display:none;font-size:11px;line-height:1.5;color:var(--gray-300);background:var(--gray-800);border:1px solid var(--gold);border-radius:8px;padding:9px 10px;margin-bottom:12px">
         🚫 <strong>No asistió</strong> — la visita se da de baja (no se marca como
         realizada), el lead vuelve a <strong>en seguimiento</strong> y no queda
-        registrado que visitó la oficina. Acordate de agendarle el próximo paso.
+        registrado que visitó la oficina. Si está reservado o ya visitó, solo se da de
+        baja la cita. Si no queda otra tarea, se crea un seguimiento para mañana 9:00.
       </div>
       <div class="form-group">
         <label class="form-label">Detalle (opcional)</label>
@@ -3026,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='294';
+  var CURRENT_VERSION='295';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -6680,6 +6698,7 @@ async function renderAgendaCerrador(){
   }catch(e){toast('Error cargando Mi agenda: '+((e&&e.message)||'error'),'error');return;}
   _cer.data=D;
   _cerPintar();
+  _citasCargar(); // v295 — no depende de la semana que se esté mirando
 }
 function _cerKey(k,id){return k+id;}
 function _cerVisRow(D,l,iso,rowId){
@@ -6762,6 +6781,342 @@ function _cerPintar(){
   }
   const g=document.getElementById('cer-grid'); if(g)g.innerHTML=html;
 }
+/* ════════════════════════════════════════
+   v295 — RESULTADO DE VISITA: Asistió / No asistió / Reprogramó
+   Una sola escritura para el bloque "Citas sin resultado", Mi agenda, la ficha
+   y el chip "No asistió". NUNCA completada=true: la fila de la cita se da de
+   baja (activo=false) y el resultado se escribe sobre el lead.
+════════════════════════════════════════ */
+const VIS_DESDE='2026-11-01';
+const VIS_UNDO_MS=6000;
+const VIS_LCOLS='id,nombre,celular,captador,cerrador,estado,etapa,visito_oficina,fecha_visita_oficina,resultado_estado,visita_fecha,archivado';
+let _visPend={}, _visReprog=null, _finVisita=null;
+let _citas={items:{},orden:[],sel:{}};
+
+function _visEsFila(r){return /visita/i.test((r&&r.tipo)||'')||/visita/i.test((r&&r.tipo_original)||'');}
+function _visManana9(){return _dtBoliviaToIso(ymdBolivia(new Date(Date.now()+86400000))+'T09:00');}
+function _visActivo(nombre){return !!nombre&&(colaboradores||[]).some(function(c){return c.nombre===nombre&&c.activo;});}
+function _visCerradorDefecto(){
+  const c=(colaboradores||[]).find(function(x){return x.activo&&x.rol==='commercial_lead';});
+  return c?c.nombre:CERRADOR_DAVID;
+}
+async function _visAbiertas(leadId){
+  const{data,error}=await sb.from('agenda_personal').select('id,tipo,tipo_original,nota,fecha_programada')
+    .eq('lead_id',leadId).eq('activo',true).eq('completada',false);
+  if(error)throw error;
+  return data||[];
+}
+
+/* accion: 'asistio' | 'no_asistio'.  o: {citaIso, terreno, rowId, nota} */
+async function _visRegistrar(accion,leadId,o){
+  o=o||{};
+  const vino=accion==='asistio', ahora=new Date();
+  const{data:l,error:e0}=await sb.from('leads').select(VIS_LCOLS).eq('id',leadId).single();
+  if(e0)throw e0;
+  const motivo='Resultado de visita: '+(vino?'asistió':'no asistió')+(o.nota?' — '+o.nota:'');
+  /* 1) baja de las citas vencidas. Va ANTES de tocar el lead: así el trigger del
+     traspaso al cerrador encuentra la agenda limpia y le deja su tarea. */
+  const bajas=(await _visAbiertas(leadId)).filter(function(r){
+    return r.id===o.rowId||(_visEsFila(r)&&r.fecha_programada&&new Date(r.fecha_programada)<=ahora);
+  });
+  if(bajas.length){
+    const{data:up,error:e1}=await sb.from('agenda_personal').update({activo:false,nota_resultado:motivo})
+      .in('id',bajas.map(function(r){return r.id;})).eq('completada',false).select('id');
+    if(e1)throw e1;
+    if(!up||up.length!==bajas.length)throw new Error('no se pudo dar de baja la cita en la agenda');
+  }
+  const ultima=bajas.map(function(r){return r.fecha_programada;}).filter(Boolean).sort().pop();
+  const cita=o.citaIso||ultima||l.visita_fecha||ahora.toISOString();
+  const terreno=o.terreno!==undefined?!!o.terreno:bajas.some(function(r){return /terreno/i.test(r.tipo||'');});
+  /* 2) el lead */
+  const cerrado=l.estado==='cerrado_perdido'||l.estado==='cerrado_ganado';
+  const yaVisito=l.visito_oficina===true||l.estado==='visita_realizada';
+  const protegido=yaVisito||l.estado==='reservado'||l.estado==='cerrado_ganado';
+  const campos={};
+  if(vino){
+    if(!terreno&&l.visito_oficina!==true){campos.visito_oficina=true;campos.fecha_visita_oficina=ymdBolivia(new Date(cita));}
+    if(['nuevo','en_seguimiento','visita_agendada'].indexOf(l.estado)>=0)campos.estado='visita_realizada';
+    if(l.resultado_estado===RV_NO_ASISTIO)campos.resultado_estado=null;
+  }else if(!protegido){
+    /* decisión del 4-dic-2026: reservado o que ya visitó NO entra acá */
+    campos.resultado_estado=RV_NO_ASISTIO;
+    campos.resultado_reunion='No asistió'+(o.nota?' — '+o.nota:'');
+    if(l.estado!=='cerrado_perdido'){campos.estado='en_seguimiento';campos.visito_oficina=false;}
+  }
+  if(Object.keys(campos).length){
+    campos.updated_at=ahora.toISOString();
+    const{data:upL,error:e2}=await sb.from('leads').update(campos).eq('id',leadId).select('id');
+    if(e2)throw e2;
+    if(!upL||!upL.length)throw new Error('el lead no se actualizó');
+  }
+  /* 3) que no quede sin siguiente paso */
+  if(!cerrado&&!l.archivado){
+    const{data:l2,error:e3}=await sb.from('leads').select('cerrador').eq('id',leadId).single();
+    if(e3)throw e3;
+    const abiertas=await _visAbiertas(leadId), manana=_visManana9();
+    /* la Cotización que crea la base al pasar al cerrador nace con la fecha vieja */
+    const viejas=abiertas.filter(function(r){
+      return vino&&r.tipo==='Cotización'&&/^Tarea creada automáticamente al asignarte/.test(r.nota||'')&&new Date(r.fecha_programada)<ahora;
+    });
+    if(viejas.length){
+      const{error:e4}=await sb.from('agenda_personal').update({fecha_programada:manana})
+        .in('id',viejas.map(function(r){return r.id;}));
+      if(e4)throw e4;
+    }
+    if(!abiertas.length){
+      const cer=(l2&&l2.cerrador)||_visCerradorDefecto();
+      const quien=(vino||protegido||!_visActivo(l.captador))?cer:l.captador;
+      const{error:e5}=await sb.from('agenda_personal').insert({
+        colaborador:quien,lead_id:leadId,tipo:(vino&&!yaVisito&&l.estado!=='reservado')?'Cotización':'seguimiento',
+        titulo:l.nombre||'—',nota:'Creada al registrar el resultado de la visita ('+(vino?'asistió':'no asistió')+')',
+        fecha_programada:manana,activo:true,completada:false});
+      if(e5)throw e5;
+    }
+  }
+  /* 4) historial */
+  const{error:e6}=await sb.from('historial_lead').insert({
+    lead_id:leadId,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',etapa:l.etapa||'—', // NOT NULL
+    tipo_actividad:'resultado_visita',resultado:accion,
+    nota:(vino?'✅ Asistió':'🚫 No asistió')+' a la cita del '+_visCitaTxt(cita)+(o.nota?' — '+o.nota:''),
+    fecha_actividad:new Date().toISOString()});
+  if(e6)throw new Error('se guardó el resultado pero no el historial: '+e6.message);
+  try{registrarAuditoria('resultado_visita','leads',leadId,{resultado:accion,cita:cita,bajas:bajas.length,cambios:campos});}catch(e){}
+}
+function _visCitaTxt(iso){
+  const f=_visFechaHora(iso);
+  return f?f.dia+' '+f.fecha+' '+f.hora:'—';
+}
+
+/* ── Deshacer: se escribe recién VIS_UNDO_MS después del toque ── */
+function _visPendiente(leadId,label,fn){
+  if(_visPend[leadId]){toast('Ese lead ya tiene un resultado guardándose','warning');return false;}
+  _visPend[leadId]={label:label,fn:fn,t:setTimeout(function(){_visEjecutar(leadId);},VIS_UNDO_MS)};
+  _visBarra(); _citasPintar();
+  return true;
+}
+async function _visEjecutar(leadId){
+  const p=_visPend[leadId]; if(!p||p.corriendo)return;
+  clearTimeout(p.t); p.corriendo=true; _visBarra();
+  try{await p.fn(); toast('✅ '+p.label+' — guardado');}
+  catch(e){toast('No se guardó ('+p.label+'): '+((e&&e.message)||'error'),'error');}
+  delete _visPend[leadId];
+  _visBarra();
+  await _visRefrescar(leadId);
+}
+function visDeshacer(leadId){
+  const p=_visPend[leadId]; if(!p||p.corriendo)return;
+  clearTimeout(p.t); delete _visPend[leadId];
+  toast('↶ Deshecho: no se guardó nada');
+  _visBarra(); _citasPintar();
+}
+function _visBarra(){
+  let b=document.getElementById('vis-barra');
+  if(!b){
+    b=document.createElement('div'); b.id='vis-barra';
+    b.style.cssText='position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:99999;display:flex;flex-direction:column;gap:6px;max-width:94vw';
+    document.body.appendChild(b);
+  }
+  b.innerHTML=Object.keys(_visPend).map(function(id){
+    const p=_visPend[id];
+    return '<div style="background:#10233b;color:#fff;border:1px solid var(--gold);border-radius:10px;padding:8px 12px;font-size:12px;display:flex;gap:12px;align-items:center">'+
+      '<span>'+_escPend(p.label)+(p.corriendo?' · guardando…':' · se guarda en unos segundos')+'</span>'+
+      (p.corriendo?'':'<button type="button" class="btn-ghost" style="font-size:11px;padding:4px 10px" onclick="visDeshacer('+id+')">↶ Deshacer</button>')+'</div>';
+  }).join('');
+}
+function _visFlush(){Object.keys(_visPend).forEach(function(id){_visEjecutar(Number(id));});}
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')_visFlush();});
+window.addEventListener('pagehide',_visFlush);
+async function _visRefrescar(leadId){
+  try{refrescarBadges();}catch(e){}
+  try{if(typeof cargarAgendaPersonal==='function')await cargarAgendaPersonal();}catch(e){}
+  try{renderWeek();}catch(e){}
+  try{if(cu&&(cu.rol==='field_capturer'||cu.rol==='commercial_lead'))renderParaHoy();}catch(e){}
+  try{_searchAlertaVisitas();}catch(e){}
+  try{
+    const sc=document.getElementById('screen-cerrador');
+    if(sc&&sc.classList.contains('active'))await renderAgendaCerrador();
+  }catch(e){}
+  try{
+    const ml=document.getElementById('modalLead');
+    if(ml&&ml.classList.contains('show')&&Number(currentLeadId)===Number(leadId))
+      await openLeadDetail(leadId,null,currentLeadMode);
+  }catch(e){}
+}
+
+/* ── Reprogramó ── */
+async function visReprogramar(leadId,rowId){
+  try{
+    const{data:l,error:e0}=await sb.from('leads').select(VIS_LCOLS).eq('id',leadId).single();
+    if(e0)throw e0;
+    if(l.estado==='cerrado_perdido'){toast('El lead está perdido: reactivalo desde la ficha antes de agendar','error');return;}
+    let q=sb.from('agenda_personal').select('id,lead_id,tipo,fecha_programada,nota,visita_nro,colaborador,captador,activo,completada')
+      .eq('lead_id',leadId).eq('activo',true).eq('completada',false).ilike('tipo','%visita%');
+    if(rowId)q=q.eq('id',rowId);
+    const{data,error}=await q.order('fecha_programada',{ascending:false}).limit(1);
+    if(error)throw error;
+    _visReprog={leadId:Number(leadId)};
+    const lead={id:l.id,nombre:l.nombre||'',celular:l.celular||'',captador:l.captador||'',cerrador:l.cerrador||'',estado:l.estado||'',archivado:l.archivado===true};
+    if(data&&data.length){_rpVis=data[0];_rpLead=lead;abrirReprogramarVisita();}
+    else{window._leadAgendar=lead;abrirAgendarVisita();} // sin fila: se agenda de nuevo
+  }catch(e){toast('Error: '+((e&&e.message)||'error'),'error');}
+}
+/* Se llama cuando la nueva fecha ya quedó guardada. Si no vino de un botón
+   "Reprogramó" no hace nada. */
+async function _visTrasReprogramar(leadId,filaMovida){
+  if(!_visReprog||_visReprog.leadId!==Number(leadId))return;
+  _visReprog=null;
+  try{
+    let q=sb.from('agenda_personal').update({activo:false,nota_resultado:'Resultado de visita: reprogramó'})
+      .eq('lead_id',leadId).eq('activo',true).eq('completada',false).ilike('tipo','%visita%')
+      .lt('fecha_programada',new Date().toISOString());
+    if(filaMovida)q=q.neq('id',filaMovida);
+    const{error}=await q;
+    if(error)throw error;
+    const{data:lh}=await sb.from('leads').select('etapa').eq('id',leadId).single();
+    const{error:eH}=await sb.from('historial_lead').insert({
+      lead_id:leadId,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',etapa:(lh&&lh.etapa)||'—',tipo_actividad:'resultado_visita',
+      resultado:'reprogramo',nota:'🔄 Reprogramó la visita',fecha_actividad:new Date().toISOString()});
+    if(eH)throw eH;
+  }catch(e){toast('Se reprogramó, pero no se pudo cerrar la cita anterior: '+((e&&e.message)||'error'),'error');}
+  try{
+    const sc=document.getElementById('screen-cerrador');
+    if(sc&&sc.classList.contains('active'))renderAgendaCerrador();
+  }catch(e){}
+}
+
+/* ── desde Finalizar (ficha) ── */
+function _finPintarVisita(){
+  const box=document.getElementById('fin-visita'); if(!box)return;
+  if(!_finVisita){box.style.display='none';return;}
+  Array.from(box.parentElement.children).forEach(function(ch){ch.style.display=ch===box?'':'none';});
+  const futura=new Date(_finVisita.fecha_programada)>new Date();
+  document.getElementById('fin-visita-nota').value='';
+  document.getElementById('fin-visita-info').innerHTML='Cita: <strong>'+_escPend(_visCitaTxt(_finVisita.fecha_programada))+'</strong>'+
+    (futura?'<br>Todavía no llegó la hora: solo se puede reprogramar.':'<br>Elegí qué pasó. Después queda la próxima tarea para mañana a las 9:00 si no hay otra.');
+  ['fin-vis-si','fin-vis-no'].forEach(function(id){
+    const b=document.getElementById(id); b.disabled=futura; b.style.opacity=futura?'.45':'1';
+  });
+}
+function finVisita(accion){
+  const v=_finVisita, leadId=Number(currentLeadId);
+  if(!v||!leadId){toast('Sin visita para cerrar','error');return;}
+  const nota=(document.getElementById('fin-visita-nota').value||'').trim();
+  if(accion==='reprogramo'){closeModal('modalFinalize');visReprogramar(leadId,v.id);return;}
+  if(new Date(v.fecha_programada)>new Date()){toast('Disponible desde la hora de la visita','error');return;}
+  const et=accion==='asistio'?'Asistió':'No asistió';
+  const ok=_visPendiente(leadId,et,function(){
+    return _visRegistrar(accion,leadId,{citaIso:v.fecha_programada,rowId:v.id,terreno:/terreno/i.test((v.tipo_original||'')+' '+(v.tipo||'')),nota:nota});
+  });
+  if(ok)closeModal('modalFinalize');
+}
+
+/* ── bloque "Citas sin resultado" (leads con cita pasada desde VIS_DESDE) ── */
+async function _visTodo(armar){
+  const out=[];
+  for(let i=0;;i+=1000){
+    const{data,error}=await armar().order('id').range(i,i+999);
+    if(error)throw error;
+    out.push.apply(out,data||[]);
+    if(!data||data.length<1000)return out;
+  }
+}
+/* Pura: recibe las filas y devuelve las tarjetas. Cita = un día con visita; se
+   espera 1 h desde su hora. Sale de la lista si hay otra visita abierta más
+   adelante, si el lead quedó visitado en o después de la última cita, o si hay
+   un resultado registrado después de ella. */
+function _citasArmar(filas,grupal,hist,leads,ahora){
+  const corte=ahora-3600000, porLead={};
+  const lead=function(id){return porLead[id]||(porLead[id]={dias:{},futura:false});};
+  const cita=function(id,iso,terreno,preferida){
+    const t=new Date(iso).getTime(), d=ymdBolivia(new Date(t)), x=lead(id).dias;
+    if(!x[d])x[d]={dia:d,iso:iso,t:t,terreno:terreno,preferida:preferida};
+    else{
+      if(preferida&&!x[d].preferida){x[d].iso=iso;x[d].t=t;x[d].preferida=true;}
+      if(terreno)x[d].terreno=true;
+    }
+  };
+  grupal.forEach(function(g){
+    if(new Date(g.fecha_inicio).getTime()<=corte)cita(g.lead_id,g.fecha_inicio,/terreno/i.test(g.tipo||''),true);
+  });
+  filas.forEach(function(r){
+    const t=new Date(r.fecha_programada).getTime(), abierta=r.activo!==false&&!r.completada;
+    if(t>corte){if(abierta)lead(r.lead_id).futura=true;return;}
+    if(r.activo===false&&!r.completada)return; // baja sin resultado: cancelada
+    cita(r.lead_id,r.fecha_programada,/terreno/i.test((r.tipo_original||'')+' '+(r.tipo||'')),false);
+  });
+  const out=[];
+  Object.keys(porLead).forEach(function(id){
+    const p=porLead[id], l=leads[id];
+    const dias=Object.keys(p.dias).sort().map(function(k){return p.dias[k];});
+    if(!l||l.archivado===true||p.futura||!dias.length)return;
+    const ult=dias[dias.length-1];
+    if(l.visito_oficina&&l.fecha_visita_oficina&&l.fecha_visita_oficina>=ult.dia)return;
+    if(hist.some(function(h){return String(h.lead_id)===id&&new Date(h.fecha_actividad).getTime()>=ult.t;}))return;
+    out.push({lead:l,dias:dias,ult:ult.t});
+  });
+  return out.sort(function(a,b){return b.ult-a.ult;});
+}
+async function _citasLeer(){
+  const desde=VIS_DESDE+'T00:00:00-04:00';
+  const[filas,grupal,hist]=await Promise.all([
+    _visTodo(function(){return sb.from('agenda_personal').select('id,lead_id,tipo,tipo_original,fecha_programada,completada,activo')
+      .not('lead_id','is',null).gte('fecha_programada',desde).or('tipo.ilike.*visita*,tipo_original.ilike.*visita*');}),
+    _visTodo(function(){return sb.from('agenda_grupal').select('id,lead_id,tipo,fecha_inicio')
+      .not('lead_id','is',null).gte('fecha_inicio',desde).ilike('tipo','%visita%');}),
+    _visTodo(function(){return sb.from('historial_lead').select('id,lead_id,fecha_actividad')
+      .eq('tipo_actividad','resultado_visita').gte('fecha_actividad',desde);})
+  ]);
+  const ids=[...new Set(filas.concat(grupal).map(function(r){return r.lead_id;}))], leads={};
+  for(let i=0;i<ids.length;i+=150){
+    const{data,error}=await sb.from('leads').select(VIS_LCOLS).in('id',ids.slice(i,i+150));
+    if(error)throw error;
+    (data||[]).forEach(function(l){leads[l.id]=l;});
+  }
+  return _citasArmar(filas,grupal,hist,leads,Date.now());
+}
+async function _citasCargar(){
+  const box=document.getElementById('cer-citas'); if(!box)return;
+  try{
+    const lista=await _citasLeer();
+    _citas.items={}; _citas.orden=lista.map(function(c){return c.lead.id;});
+    lista.forEach(function(c){_citas.items[c.lead.id]=c;});
+    _citasPintar();
+  }catch(e){box.innerHTML='<div class="cer-lane"><div class="t">No se pudieron cargar las citas sin resultado: '+_escPend((e&&e.message)||'error')+'</div></div>';}
+}
+function _citasPintar(){
+  const box=document.getElementById('cer-citas'); if(!box)return;
+  const n=_citas.orden.length;
+  if(!n){box.innerHTML='';return;}
+  const tarjetas=_citas.orden.map(function(id){
+    const c=_citas.items[id], l=c.lead, pend=_visPend[id];
+    const sel=_citas.sel[id]!==undefined&&c.dias[_citas.sel[id]]?_citas.sel[id]:c.dias.length-1;
+    const perdido=l.estado==='cerrado_perdido';
+    const fechas=c.dias.length>1
+      ?c.dias.map(function(d,i){return '<button type="button" class="cw-btn'+(i===sel?' pri':'')+'" style="font-size:11px" onclick="citaFecha('+id+','+i+')">'+_escPend(_visCitaTxt(d.iso))+'</button>';}).join('')
+      :'<span>'+_escPend(_visCitaTxt(c.dias[0].iso))+'</span>';
+    return '<div style="border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:10px'+(pend?';opacity:.55':'')+'">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px"><strong style="cursor:pointer" onclick="openLeadDetail('+id+')">'+_escPend(l.nombre||'—')+'</strong>'+
+      '<span style="font-size:10px;color:var(--gray-400)">'+_escPend(l.captador||'')+(perdido?' · PERDIDO':'')+'</span></div>'+
+      '<div class="cw-btns" style="font-size:11px;align-items:center">Cita: '+fechas+'</div>'+
+      (pend?'<div style="font-size:11px">✓ '+_escPend(pend.label)+' · se guarda en unos segundos</div>'
+        :'<div class="cw-btns"><button type="button" class="cw-btn pri" onclick="citaMarcar('+id+',\'asistio\')">✅ Asistió</button>'+
+         '<button type="button" class="cw-btn" onclick="citaMarcar('+id+',\'no_asistio\')">🚫 No asistió</button>'+
+         (perdido?'':'<button type="button" class="cw-btn" onclick="visReprogramar('+id+')">🔄 Reprogramó</button>')+'</div>')+
+      '</div>';
+  }).join('');
+  box.innerHTML='<div class="cer-lane"><div class="t">📋 Citas sin resultado · '+n+'</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;max-height:430px;overflow-y:auto">'+tarjetas+'</div></div>';
+}
+function citaFecha(id,i){_citas.sel[id]=i;_citasPintar();}
+function citaMarcar(id,accion){
+  const c=_citas.items[id]; if(!c)return;
+  const i=_citas.sel[id]!==undefined&&c.dias[_citas.sel[id]]?_citas.sel[id]:c.dias.length-1;
+  const d=c.dias[i];
+  _visPendiente(id,(accion==='asistio'?'Asistió':'No asistió')+' · '+(c.lead.nombre||''),function(){
+    return _visRegistrar(accion,id,{citaIso:d.iso,terreno:d.terreno});
+  });
+}
+
 /* ── pendientes con Deshacer ── */
 function _cerMarcar(key,label,fn){
   if(_cer.pend[key])return;
@@ -6870,39 +7225,17 @@ function cerVino(){
   const it=_cer.sel; if(!it||it.kind!=='vis')return;
   const l=it.lead;
   if(new Date(it.iso)>new Date()){toast('Disponible desde la hora de la visita','error');return;}
-  _cerMarcar(it.key,'Vino',async function(){
-    /* la fila de la visita que YA empezó (nunca una futura). Si la tarjeta salió
-       de MI fila, esa y no otra: hay leads con dos filas de visita (la mía y la
-       de la captadora) a horas distintas. */
-    let q=sb.from('agenda_personal').select('id')
-      .eq('lead_id',l.id).eq('activo',true).eq('completada',false).ilike('tipo','visita%')
-      .lte('fecha_programada',new Date().toISOString());
-    if(it.rowId)q=q.eq('id',it.rowId);
-    const{data:rows,error:e0}=await q.order('fecha_programada',{ascending:false}).limit(1);
-    if(e0)throw e0;
-    if(!rows||!rows.length)throw new Error('no encontré la visita en la agenda: registrala desde la ficha del lead');
-    const ahora=new Date().toISOString();
-    const{data:up,error:e1}=await sb.from('agenda_personal')
-      .update({completada:true,completada_en:ahora,nota_resultado:'✅ Vino a la visita (Mi agenda)'})
-      .eq('id',rows[0].id).eq('completada',false).select('id');
-    if(e1)throw e1;
-    if(!up||!up.length)throw new Error('la visita no se actualizó');
-    await _cerHist(l,{tipo_actividad:'resultado_visita',resultado:'asistio',nota:'✅ Resultado de visita: Vino (Mi agenda)'});
+  /* v295 — ya no completa la fila: escribe sobre el lead y da de baja */
+  _cerMarcar(it.key,'Vino',function(){
+    return _visRegistrar('asistio',l.id,{citaIso:it.iso,rowId:it.rowId||null,nota:'Mi agenda'});
   });
 }
 function cerNoVino(){
   const it=_cer.sel; if(!it||it.kind!=='vis')return;
   const l=it.lead;
   if(new Date(it.iso)>new Date()){toast('Disponible desde la hora de la visita','error');return;}
-  _cerMarcar(it.key,'No vino',async function(){
-    /* misma función que el chip "🚫 No asistió" (v239) */
-    document.getElementById('rv-lead-id').value=l.id;
-    document.getElementById('rv-detalle').value='Marcado desde Mi agenda';
-    _rvSel=RV_NO_ASISTIO;
-    await guardarResultadoVisita();
-    const{data,error}=await sb.from('leads').select('resultado_estado').eq('id',l.id).single();
-    if(error)throw error;
-    if(!data||data.resultado_estado!==RV_NO_ASISTIO)throw new Error('el lead no quedó como "no asistió"');
+  _cerMarcar(it.key,'No vino',function(){
+    return _visRegistrar('no_asistio',l.id,{citaIso:it.iso,rowId:it.rowId||null,nota:'Mi agenda'});
   });
 }
 async function cerReagendarVisita(){
@@ -11894,56 +12227,28 @@ async function guardarResultadoVisita(){
   const opt=RV_OPCIONES.find(function(o){return o[0]===_rvSel;});
   const det=(document.getElementById('rv-detalle').value||'').trim();
   const texto=(opt?opt[1].replace(/^\S+\s/,''):_rvSel)+(det?' — '+det:'');
+  /* v295 — "No asistió" pasa por la regla única (con Deshacer): en reservados o
+     leads que ya visitaron solo da de baja la cita. */
+  if(_rvSel===RV_NO_ASISTIO){
+    if(_visPendiente(id,'No asistió',function(){return _visRegistrar('no_asistio',id,{nota:det});}))
+      closeModal('modalResultadoVisita');
+    return;
+  }
   const btn=document.getElementById('rv-btn');
   if(btn)btn.disabled=true;
   try{
-    const _noVino=(_rvSel===RV_NO_ASISTIO);
-    const _campos={resultado_estado:_rvSel,resultado_reunion:texto};
-    if(_noVino){
-      /* El lead vuelve al circuito de seguimiento y NO queda marcado como que
-         pisó la oficina. */
-      _campos.estado='en_seguimiento';
-      _campos.visito_oficina=false;
-    }
-    const{error}=await sb.from('leads').update(_campos).eq('id',id);
+    const{error}=await sb.from('leads').update({resultado_estado:_rvSel,resultado_reunion:texto}).eq('id',id);
     if(error)throw error;
-    let _bajas=0;
-    if(_noVino){
-      /* Baja de la visita que no ocurrió: SOLO activo=false.
-         Se acota a las que ya vencieron (fecha_programada < ahora): si el
-         cliente no vino el martes y ya hay otra visita agendada para el
-         viernes, esa segunda tiene que seguir viva.
-         Se pide .select('id') a propósito: con la anon key un UPDATE que no
-         alcanza ninguna fila NO devuelve error, así que la única forma de
-         saber si hizo algo es contar las filas que volvieron. */
-      const{data:_bajadas,error:eB}=await sb.from('agenda_personal')
-        .update({activo:false})
-        .eq('lead_id',id).eq('activo',true).eq('completada',false)
-        .ilike('tipo','%visita%')
-        .lt('fecha_programada',new Date().toISOString())
-        .select('id');
-      if(eB)throw eB;
-      _bajas=(_bajadas||[]).length;
-    }
-    try{
-      await sb.from('historial_lead').insert({lead_id:id,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',
-        tipo_actividad:'resultado_visita',resultado:_rvSel,nota:'📝 Resultado de visita: '+texto,
-        fecha_actividad:new Date().toISOString()});
-    }catch(eH){}
-    toast(_noVino
-      ? ('🚫 No asistió — lead de vuelta en seguimiento'+(_bajas?(' · '+_bajas+' visita(s) dada(s) de baja'):' · no había visita vencida que dar de baja'))
-      : '✅ Resultado de visita registrado');
+    /* v295 — etapa es NOT NULL: sin ella este insert fallaba en silencio */
+    const{data:lh}=await sb.from('leads').select('etapa').eq('id',id).single();
+    const{error:eH}=await sb.from('historial_lead').insert({lead_id:id,colaborador:cu.nombre,rol_colaborador:cu.rol||'—',
+      etapa:(lh&&lh.etapa)||'—',tipo_actividad:'resultado_visita',resultado:_rvSel,nota:'📝 Resultado de visita: '+texto,
+      fecha_actividad:new Date().toISOString()});
+    if(eH)toast('Resultado guardado, pero no quedó en el historial: '+eH.message,'error');
+    toast('✅ Resultado de visita registrado');
     closeModal('modalResultadoVisita');
     _searchAlertaVisitas();
-    /* El badge de "visitas vencidas" y la agenda leen agenda_personal, así que
-       después de la baja hay que repintarlos o el número queda viejo. */
     try{if(typeof refrescarBadges==='function')refrescarBadges();}catch(_eb){}
-    try{if(_noVino){await cargarAgendaPersonal();renderWeek();}}catch(_ea){}
-    /* La ficha queda abierta detras del modal: sin este re-render seguia
-       mostrando ESTADO=visita_agendada y "Visito oficina" tildado sobre un
-       lead que en la base ya cambio. Se vio al probarlo. Mismo patron que usa
-       el editor de origen (openLeadDetail con el agendaId y el modo actuales). */
-    try{if(_noVino&&Number(currentLeadId)===Number(id))await openLeadDetail(id,currentAgendaId,currentLeadMode);}catch(_el){}
   }catch(e){toast('Error: '+e.message,'error');}
   finally{if(btn)btn.disabled=false;}
 }
@@ -12380,6 +12685,8 @@ async function guardarAgendarVisita(){
       const{data:actAbierta}=await sb.from('agenda_personal').select('id')
         .eq('lead_id',leadId).eq('colaborador',l.captador||'').eq('completada',false).eq('activo',true)
         .is('visita_nro',null)
+        /* v295 — nunca completar una fila de visita: la marcaría como asistida */
+        .not('tipo','ilike','%visita%')
         .lte('fecha_programada',new Date().toISOString())
         .order('fecha_programada').limit(1);
       if(actAbierta&&actAbierta.length){
@@ -12402,6 +12709,7 @@ async function guardarAgendarVisita(){
     document.getElementById('av-form').style.display='none';
     document.getElementById('av-resultado').style.display='';
     toast('✅ Visita agendada');
+    await _visTrasReprogramar(leadId,null); // v295
     try{renderWeek();}catch(e){}
     try{cargarMarcadoresDia();}catch(e){}
     try{if(cu&&(cu.rol==='field_capturer'||cu.rol==='commercial_lead'))renderParaHoy();}catch(e){}
@@ -12660,6 +12968,7 @@ async function guardarReprogramarVisita(){
        la ficha, el "Hoy está para" tiene que mostrar la fecha nueva */
     _rpVis.fecha_programada=iso; _rpVis.nota=nota||null; _rpVis.visita_nro=nro||_rpVis.visita_nro;
     toast('✅ Visita reprogramada');
+    await _visTrasReprogramar(_rpVis.lead_id,_rpVis.id); // v295
     try{renderWeek();}catch(e){}
     /* v225 — se quitó `renderMonth()`: refrescaba el grid de la pestaña "Vista mensual"
        que ya no existe. renderWeek() dibuja el mes solo si _weekView==='mes' (v218). */
@@ -14161,7 +14470,17 @@ async function prepareFinalize(){
   if(_dw0)_dw0.style.display=(_lm0&&_motivoEsOtroDepto(_lm0.value))?'block':'none';
   _depGateResp('lost-dep-wrap','');
   _finIndSinResp=false;
+  /* v295 — antes de abrir: ¿la tarea es una visita? */
+  _finVisita=null;
+  try{
+    if(currentAgendaId){
+      const{data:_av}=await sb.from('agenda_personal').select('id,lead_id,tipo,tipo_original,fecha_programada,completada').eq('id',currentAgendaId).single();
+      if(_av&&!_av.completada&&_visEsFila(_av))_finVisita=_av;
+    }
+  }catch(e){}
+  _finPintarVisita();
   openModal('modalFinalize');
+  if(_finVisita)return;
   /* v242 — después de openModal: si la tarea es una Indagación sin los 5
      campos, el aviso aparece arriba de todo con la lista de lo que falta. */
   try{await _finPintarGateInd();}catch(e){}
@@ -14235,6 +14554,15 @@ function showWonConfirm(d){
 
 async function saveSeguimiento(){
   if(!currentLeadId){toast('Sin lead seleccionado','error');return;}
+
+  /* v295 — una visita NUNCA se completa por acá (completada=true la marca como
+     asistida). Se verifica contra la base, no contra lo que se ve. */
+  if(currentAgendaId){
+    try{
+      const{data:_av}=await sb.from('agenda_personal').select('tipo,tipo_original,completada').eq('id',currentAgendaId).single();
+      if(_av&&!_av.completada&&_visEsFila(_av)){toast('Es una visita: cerrala con Asistió / No asistió / Reprogramó (volvé a abrir Finalizar)','error');return;}
+    }catch(e){}
+  }
 
   // CAMBIO 1.A — Deshabilitar botón durante guardado
   const btn=document.getElementById('btn-guardar-seg');

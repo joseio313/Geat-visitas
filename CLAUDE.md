@@ -135,6 +135,11 @@ El chip "🚫 No asistio" de `modalResultadoVisita` es la unica salida correcta:
 `resultado_estado='no_asistio'`, `visito_oficina=false`, `estado='en_seguimiento'`
 y la fila de agenda **solo `activo=false`**. Ver la regla de baja mas arriba.
 
+**Excepcion (4-dic-2026, v295, autorizada por el CEO):** si el lead esta reservado o
+ya visito, "No asistio" SOLO da de baja la cita: no vuelve a seguimiento ni se borra
+`visito_oficina`. Todo resultado de visita (Asistio / No asistio / Reprogramo) pasa
+por `_visRegistrar` / `visReprogramar`, que nunca usan `completada=true`.
+
 ## NUNCA:
 - Hardcodear API keys
 - Devolverle a anon el SELECT de monto_contrato / monto_reserva (ver la regla de montos)
