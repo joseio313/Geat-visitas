@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='296';
+  var CURRENT_VERSION='297';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -5249,7 +5249,11 @@ function populateCatalogSelects(){
   filt.innerHTML='<option value="">Todos los estados</option>'+itemsSeg.map(s=>`<option value="${s.nombre}">${s.nombre}</option>`).join('')+'<option value="__visito_oficina">🏢 Visitó oficina</option>';
   // Select estado en finalizar (lo que pasó)
   const finEst=document.getElementById('fin-estado');
-  finEst.innerHTML=itemsSeg.map(s=>`<option>${s.nombre}</option>`).join('');
+  /* v297 — sin las opciones de visita: saveSeguimiento escribe este valor sobre
+     `tipo` y completa la tarea, y el trigger fn_registrar_visita_atendida marca
+     la visita como asistida. Las tareas que SÍ son visita no usan este select
+     (se cierran con Asistió / No asistió / Reprogramó). */
+  finEst.innerHTML=itemsSeg.filter(s=>!/^visita[\s_]/i.test((s.nombre||'').trim())).map(s=>`<option>${s.nombre}</option>`).join('');
   // Select siguiente estado
   const nextEst=document.getElementById('next-estado');
   nextEst.innerHTML=itemsSeg.map(s=>`<option>${s.nombre}</option>`).join('');
