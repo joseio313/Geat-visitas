@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='297';
+  var CURRENT_VERSION='298';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -14745,27 +14745,41 @@ async function saveSeguimiento(){
       // Si ya existe una próxima actividad abierta (p.ej. creada por un trigger),
       // usar la fecha elegida por el colaborador en vez de crear un duplicado.
       // v144: currentAgendaId puede ser null acá (flujo v126) — filtrar solo si existe.
-      let qAbierta=sb.from('agenda_personal')
-        .select('id').eq('lead_id',currentLeadId).eq('completada',false).eq('activo',true);
-      if(currentAgendaId)qAbierta=qAbierta.neq('id',currentAgendaId);
-      const{data:actAbierta}=await qAbierta.order('fecha_programada').limit(1);
-      if(actAbierta&&actAbierta.length){
-        const{error:e2u}=await sb.from('agenda_personal').update({
-          colaborador:asignadoFinal,tipo:nextEstado,titulo:nombreLead,nota:nextNota,fecha_programada:fp
-        }).eq('id',actAbierta[0].id);
-        if(e2u)throw e2u;
+      /* v298 — idx_agenda_no_dup (lead,tipo,colaborador,fecha WHERE activo): antes de
+         escribir se busca una tarea activa idéntica y se reutiliza; si aun así
+         llega 23505, la tarea ya existe = éxito (el lead debe avanzar igual). */
+      const _esDup=function(er){return er&&(er.code==='23505'||/idx_agenda_no_dup/.test(er.message||''));};
+      let _yaExiste=null;
+      {
+        let qIgual=sb.from('agenda_personal').select('id')
+          .eq('lead_id',currentLeadId).eq('tipo',nextEstado).eq('colaborador',asignadoFinal)
+          .eq('fecha_programada',fp).eq('activo',true).eq('completada',false);
+        if(currentAgendaId)qIgual=qIgual.neq('id',currentAgendaId);
+        const{data:igual}=await qIgual.limit(1);
+        if(igual&&igual.length)_yaExiste=igual[0].id;
+      }
+      if(_yaExiste){
+        const{error:e2r}=await sb.from('agenda_personal').update({titulo:nombreLead,nota:nextNota}).eq('id',_yaExiste);
+        if(e2r&&!_esDup(e2r))throw e2r;
       }else{
-        const{error:e2}=await sb.from('agenda_personal').insert({
-          colaborador:asignadoFinal,lead_id:currentLeadId,tipo:nextEstado,
-          titulo:nombreLead,nota:nextNota,fecha_programada:fp,completada:false
-        });
-        if(e2){
-          // CAMBIO 1.C — manejo error único 23505
-          if(e2.code==='23505'){toast('Esta actividad ya está registrada. No se crearon duplicados.','error');}
-          else throw e2;
-          if(btn){btn.disabled=false;btn.style.opacity='1';btn.style.cursor='pointer';btn.innerHTML=originalText;}
-          _modalBodyLock('modalFinalize',false);
-          return;
+        // Si ya existe una próxima actividad abierta (p.ej. creada por un trigger),
+        // usar la fecha elegida por el colaborador en vez de crear un duplicado.
+        // v144: currentAgendaId puede ser null acá (flujo v126) — filtrar solo si existe.
+        let qAbierta=sb.from('agenda_personal')
+          .select('id').eq('lead_id',currentLeadId).eq('completada',false).eq('activo',true);
+        if(currentAgendaId)qAbierta=qAbierta.neq('id',currentAgendaId);
+        const{data:actAbierta}=await qAbierta.order('fecha_programada').limit(1);
+        if(actAbierta&&actAbierta.length){
+          const{error:e2u}=await sb.from('agenda_personal').update({
+            colaborador:asignadoFinal,tipo:nextEstado,titulo:nombreLead,nota:nextNota,fecha_programada:fp
+          }).eq('id',actAbierta[0].id);
+          if(e2u&&!_esDup(e2u))throw e2u;
+        }else{
+          const{error:e2}=await sb.from('agenda_personal').insert({
+            colaborador:asignadoFinal,lead_id:currentLeadId,tipo:nextEstado,
+            titulo:nombreLead,nota:nextNota,fecha_programada:fp,completada:false
+          });
+          if(e2&&!_esDup(e2))throw e2;
         }
       }
       /* Guardar el próximo contacto elegido en el lead + avanzar etapa.
@@ -15430,7 +15444,11 @@ async function saveLead(){
       /* v195 — timestamptz: el mismo instante que el 1er intento agendado, no
          el día pelado (que PostgREST casteaba a medianoche UTC = 20:00 del día
          anterior en Bolivia). */
-      proximo_contacto:fp,
+      /* v298 — proximo_contacto NO va en el INSERT: el trigger
+         trg_actividad_auto_lead (AFTER INSERT en leads) crea una tarea extra
+         tipo 'seguimiento' a la misma hora que el 1er intento y chocaba con
+         idx_agenda_no_dup al finalizar el seguimiento. Se escribe con un UPDATE
+         justo después de crear la tarea de 1er intento (el trigger es solo INSERT). */
       /* ultima_gestion arranca en la fecha REAL de contacto, no en la de carga:
          un lead que escribió el sábado y se carga el lunes ya lleva 2 días
          esperando, y así lo cuenta leadDiasSinGestion(). */
@@ -15450,6 +15468,9 @@ async function saveLead(){
       if(e2.code==='23505'){toast('Actividad duplicada bloqueada. Lead creado sin agenda (añadila manualmente).','error');}
       else throw e2;
     }
+    /* v298 — v182/v195: sin proximo_contacto el lead no entra a "Para hoy" */
+    {const{error:e2p}=await sb.from('leads').update({proximo_contacto:fp}).eq('id',newLead.id);
+     if(e2p)throw e2p;}
 
     /* Lead creado desde un registro de grabación: vincular, guardar ind_ y refrescar panel */
     if(_grabOrigenRegId){
@@ -17242,7 +17263,7 @@ async function _grabCrearLeadDirecto(id){
          próximo contacto es hoy. La fecha real de contacto es la de la
          grabación: el registro puede cargarse días después de la llamada. */
       /* v195 — timestamptz: hoy 10:00 Bolivia, igual que el 1er intento. */
-      proximo_contacto:_dtBoliviaToIso(ymdBolivia(new Date())+'T10:00'),
+      /* v298 — proximo_contacto se escribe con UPDATE tras crear la tarea (ver alta manual) */
       ultima_gestion:ymdBolivia(g.created_at||new Date()),
       /* v186 — timestamptz: se guarda el instante exacto de la grabación, no
          su día pelado, que es lo que permite medir el tiempo de respuesta. */
@@ -17255,6 +17276,8 @@ async function _grabCrearLeadDirecto(id){
       titulo:newLead.nombre,nota,fecha_programada:fp,completada:false
     });
     if(e2&&e2.code!=='23505')throw e2;
+    {const{error:e2p}=await sb.from('leads').update({proximo_contacto:_dtBoliviaToIso(ymdBolivia(new Date())+'T10:00')}).eq('id',newLead.id);
+     if(e2p)throw e2p;}
     try{
       await gb().update({lead_creado_id:newLead.id}).eq('id',id);
       if(_grabCache[id])_grabCache[id].lead_creado_id=newLead.id;
