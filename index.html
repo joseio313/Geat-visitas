@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='298';
+  var CURRENT_VERSION='300';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -4460,10 +4460,22 @@ function cerrarSesion(){
   location.reload();
 }
 
+/* v300 — true si hay una grabación en curso en esta pestaña o en otra del mismo
+   navegador (latido en localStorage que la pestaña que graba renueva cada minuto). */
+function _grabacionActivaEnNavegador(){
+  if(typeof _recHState!=='undefined'&&(_recHState==='grabando'||_recHState==='iniciando'||_recHState==='procesando'))return true;
+  try{const t=Number(localStorage.getItem('geat_grabando_latido')||0);return t>0&&(Date.now()-t)<3*60*1000;}catch(e){return false;}
+}
 function iniciarIdleTimer(){
   const resetear=()=>{
     clearTimeout(_idleTimer);
     _idleTimer=setTimeout(async()=>{
+      /* v300 — una reunión grabándose NO es inactividad. Antes el corte de 30 min
+         borraba el token en plena grabación: el cierre fallaba (401) y la reunión
+         quedaba sin transcribir (9, 10 y 11-dic). Se respeta la grabación de esta
+         pestaña y la de cualquier otra pestaña del mismo navegador (el token se
+         comparte por localStorage). */
+      if(_grabacionActivaEnNavegador()){resetear();return;}
       const duracion=Math.round((Date.now()-(_sessionStart||Date.now()))/60000);
       await registrarAuditoria('logout_automatico_inactividad','sesion',null,{duracion_minutos:duracion});
       localStorage.removeItem('geat_session_token');
@@ -13819,8 +13831,19 @@ async function _finalizarGrabacionSegmentada(durSeg){
     toast('Error procesando: '+e.message,'error');_recHReset();setRecHState('idle');
   }
 }
+let _recLatidoInt=null;
 function setRecHState(state){
   _recHState=state;
+  /* v300 — latido para que el corte por inactividad de OTRAS pestañas no borre el token */
+  try{
+    if(state==='grabando'||state==='iniciando'||state==='procesando'){
+      localStorage.setItem('geat_grabando_latido',String(Date.now()));
+      if(!_recLatidoInt)_recLatidoInt=setInterval(function(){try{localStorage.setItem('geat_grabando_latido',String(Date.now()));}catch(e){}},60000);
+    }else{
+      if(_recLatidoInt){clearInterval(_recLatidoInt);_recLatidoInt=null;}
+      localStorage.removeItem('geat_grabando_latido');
+    }
+  }catch(e){}
   const banner=document.getElementById('audioUploadBanner');
   if(banner)banner.style.display=(state==='procesando')?'block':'none';
   const b=document.getElementById('recBtnHeader'); if(!b)return;
