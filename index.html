@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='300';
+  var CURRENT_VERSION='301';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -4455,6 +4455,10 @@ async function checkPin(){
   startApp();
 }
 function cerrarSesion(){
+  /* v301 — salir en plena grabación recargaba la página y cortaba el audio */
+  if(typeof _grabacionActivaEnNavegador==='function'&&_grabacionActivaEnNavegador()){
+    toast('Hay una grabación en curso — detenela antes de salir','error');return;
+  }
   localStorage.removeItem('geat_session_token');
   localStorage.removeItem('geat_v52_session');
   location.reload();
@@ -11834,7 +11838,7 @@ let _recState='idle';        // idle|grabando|procesando|listo
 let _recRecognition=null, _recTimer=null, _recTranscript='', _recSeconds=0, _recResultado=null;
 const _REC_MAX=300;          // auto-stop 5 min (grabación legacy)
 const _REC_H_MAX=10800;      // header: tope de seguridad 3 h — solo el usuario detiene normalmente
-const _SEG_DURACION_SEG=600; // v99: ~10 min por segmento independiente (webm completo y válido)
+const _SEG_DURACION_SEG=300; // v301: 5 min por segmento (antes 600): 10 min superaba el tope de 2.000 tokens de salida del transcriptor
 
 function _recReset(){
   try{if(_recRecognition){_recRecognition.onend=null;_recRecognition.stop();}}catch(e){}
@@ -13660,7 +13664,14 @@ async function _reintentar(fn,intentos){
   }
   throw lastErr;
 }
-async function _whisperSingleBlob(blob,apiKey,fileName){
+/* v301 — gpt-4o-mini-transcribe tiene un tope de 2.000 tokens de SALIDA por llamada
+   (≈ 8.000 caracteres en español ≈ 6–8 min de charla). Un tramo de 10 min se cortaba
+   en silencio al final, a veces a media palabra, y sin error. Ahora se lee usage.output_tokens:
+   si la respuesta llegó al tope, el audio se parte en trozos de ≤4 min (MP3 mono 16 kHz)
+   y se transcribe cada uno. */
+const _TX_TOPE_TOKENS=1900;
+const _TX_PARTE_SEG=240;
+async function _whisperLlamada(blob,apiKey,fileName){
   return await _reintentar(async function(){
     const fd=new FormData();
     fd.append('file',blob,fileName||'reunion.webm');
@@ -13674,8 +13685,53 @@ async function _whisperSingleBlob(blob,apiKey,fileName){
     });
     if(!resp.ok)throw new Error('Transcripción '+resp.status);
     const data=await resp.json();
-    return data.text||'';
+    const tok=data&&data.usage&&Number(data.usage.output_tokens||0);
+    const txt=data.text||'';
+    return{texto:txt,cortado:tok?tok>=_TX_TOPE_TOKENS:txt.length>7000};
   },3);
+}
+/* Parte un audio en trozos MP3 de _TX_PARTE_SEG segundos (mono 16 kHz 32 kbps). */
+async function _partirAudioMp3(blob){
+  await _loadLame();
+  const ab=await blob.arrayBuffer();
+  const ctx=new (window.AudioContext||window.webkitAudioContext)();
+  let dec;
+  try{dec=await ctx.decodeAudioData(ab);}finally{try{ctx.close();}catch(e){}}
+  const SR=16000,ch=dec.numberOfChannels,src=dec.sampleRate,len=dec.length,ratio=src/SR;
+  const outLen=Math.floor(len/ratio),porParte=_TX_PARTE_SEG*SR,partes=[];
+  const chans=[];for(let c=0;c<ch;c++)chans.push(dec.getChannelData(c));
+  for(let ini=0;ini<outLen;ini+=porParte){
+    const fin=Math.min(outLen,ini+porParte),n=fin-ini;
+    if(n<SR)break; // menos de 1 s: nada útil
+    const pcm=new Int16Array(n);
+    for(let i=0;i<n;i++){
+      const sx=(ini+i)*ratio,lo=Math.floor(sx),hi=Math.min(lo+1,len-1),t=sx-lo;let v=0;
+      for(let c=0;c<ch;c++)v+=(chans[c][lo]*(1-t)+chans[c][hi]*t)/ch;
+      pcm[i]=Math.max(-32768,Math.min(32767,v*32767));
+    }
+    const enc=new lamejs.Mp3Encoder(1,SR,32),bufs=[];
+    for(let i=0;i<n;i+=1152){const b=enc.encodeBuffer(pcm.subarray(i,i+1152));if(b.length>0)bufs.push(new Int8Array(b));}
+    const last=enc.flush();if(last.length>0)bufs.push(new Int8Array(last));
+    partes.push(new Blob(bufs,{type:'audio/mpeg'}));
+  }
+  return partes;
+}
+async function _whisperSingleBlob(blob,apiKey,fileName){
+  const r=await _whisperLlamada(blob,apiKey,fileName);
+  if(!r.cortado)return r.texto;
+  let partes;
+  try{partes=await _partirAudioMp3(blob);}catch(e){partes=null;}
+  if(!partes||partes.length<2){
+    return r.texto+' [… el resto de este tramo no se pudo transcribir]';
+  }
+  const textos=[];
+  for(let i=0;i<partes.length;i++){
+    let t='';
+    try{const q=await _whisperLlamada(partes[i],apiKey,'parte'+(i+1)+'.mp3');t=q.texto+(q.cortado?' [… cortado]':'');}
+    catch(e){t='[… '+Math.round(_TX_PARTE_SEG/60)+' min sin transcribir: '+e.message+']';}
+    if(t&&t.trim())textos.push(t.trim());
+  }
+  return textos.join(' ');
 }
 
 /* Transcribe con Whisper, segmentando si el audio supera 24 MB.
@@ -13815,7 +13871,8 @@ async function _finalizarGrabacionSegmentada(durSeg){
     for(let i=0;i<blobs.length;i++){
       if(blobs.length>1)toast('Transcribiendo segmento '+(i+1)+' de '+blobs.length,'ok');
       let t='';
-      try{ t=await _whisperSingleBlob(blobs[i],cfg.value,_recHFileBase+'.webm'); }catch(e){ t=''; }
+      try{ t=await _whisperSingleBlob(blobs[i],cfg.value,_recHFileBase+'.webm'); }
+      catch(e){ t='[Tramo '+(i+1)+' sin transcribir: '+e.message+']'; toast('El tramo '+(i+1)+' no se transcribió — el audio quedó guardado','warning'); }
       if(t&&t.trim())partes.push(t.trim());
     }
     const combinado=partes.join('\n\n').trim();
@@ -13831,7 +13888,7 @@ async function _finalizarGrabacionSegmentada(durSeg){
     toast('Error procesando: '+e.message,'error');_recHReset();setRecHState('idle');
   }
 }
-let _recLatidoInt=null;
+let _recLatidoInt=null,_recRenovarInt=null;
 function setRecHState(state){
   _recHState=state;
   /* v300 — latido para que el corte por inactividad de OTRAS pestañas no borre el token */
@@ -13839,8 +13896,16 @@ function setRecHState(state){
     if(state==='grabando'||state==='iniciando'||state==='procesando'){
       localStorage.setItem('geat_grabando_latido',String(Date.now()));
       if(!_recLatidoInt)_recLatidoInt=setInterval(function(){try{localStorage.setItem('geat_grabando_latido',String(Date.now()));}catch(e){}},60000);
+      /* v301 — renovar el token cada hora mientras se graba: una pestaña abierta hace >12 h
+         no puede quedarse sin sesión en mitad de una reunión */
+      if(!_recRenovarInt)_recRenovarInt=setInterval(async function(){
+        try{const tk=localStorage.getItem('geat_session_token');if(!tk)return;
+          const r=await authCall({action:'restaurar',token:tk});
+          if(r&&r.ok&&r.token)localStorage.setItem('geat_session_token',r.token);}catch(e){}
+      },60*60*1000);
     }else{
       if(_recLatidoInt){clearInterval(_recLatidoInt);_recLatidoInt=null;}
+      if(_recRenovarInt){clearInterval(_recRenovarInt);_recRenovarInt=null;}
       localStorage.removeItem('geat_grabando_latido');
     }
   }catch(e){}
@@ -17641,7 +17706,8 @@ async function _grabReprocesar(id){
         try{ const r=await fetch(signed[i].signedUrl); blob=await r.blob(); }catch(e){ continue; }
         if(!blob||blob.size<1000)continue;
         let t='';
-        try{ t=await _whisperSingleBlob(blob,cfg.value,segs[i]?segs[i].name:'segmento.webm'); }catch(e){ t=''; }
+        try{ t=await _whisperSingleBlob(blob,cfg.value,segs[i]?segs[i].name:'segmento.webm'); }
+        catch(e){ t='[Tramo '+(i+1)+' sin transcribir: '+e.message+']'; toast('El tramo '+(i+1)+' no se transcribió','warning'); }
         if(t&&t.trim())partes.push(t.trim());
       }
       transcript=partes.join('\n\n').trim();
@@ -17698,7 +17764,7 @@ async function _grabReprocesar(id){
     if(!transcript||transcript.length<10)throw new Error('No se captó texto en el audio');
     const resumen=await _resumirReunionIA(transcript);
     let dur=g.duracion_seg||0;
-    if(!dur&&segs.length)dur=segs.length*_SEG_DURACION_SEG; // estimado: ~10 min por segmento
+    if(!dur&&segs.length)dur=segs.length*(g.created_at&&g.created_at<'2026-12-15'?600:_SEG_DURACION_SEG); // estimado por segmento (v301: 5 min; antes 10)
     const{error:e3}=await gb().update({
       transcripcion:transcript,
       resumen:JSON.stringify(resumen),
