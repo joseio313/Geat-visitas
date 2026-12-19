@@ -3307,6 +3307,74 @@ async function registrarAuditoria(accion,tabla,registroId,detalles){
     });
   }catch(e){}
 }
+/* ── v302 · APK: AVISOS PUSH CON VOZ ─────────────────────────────────────
+   Solo corre dentro de la APK (Capacitor). En el navegador no hace nada.
+   - Crea los canales de Android (cada uno con su frase de voz, en res/raw).
+     Los canales no se pueden cambiar una vez creados: si cambia un sonido,
+     se cambia el id del canal (y el de fn_push_canal en la base).
+   - Registra el teléfono en geat-push con el token de sesión: la identidad la
+     valida el servidor, no se manda el nombre desde acá.
+   - Tocar un aviso abre el lead. Con la app abierta: toast + la misma frase. */
+const PUSH_URL=SB_URL+'/functions/v1/geat-push';
+const PUSH_CANALES=[
+  {id:'geat_lead_nuevo',name:'Lead nuevo',description:'Te entró un lead nuevo',importance:5,sound:'lead_nuevo.mp3',vibration:true,visibility:1},
+  {id:'geat_leads_nuevos',name:'Varios leads nuevos',description:'Te entraron leads nuevos',importance:5,sound:'leads_nuevos.mp3',vibration:true,visibility:1},
+  {id:'geat_visita_asignada',name:'Visita agendada',description:'Te agendaron una visita',importance:5,sound:'visita_asignada.mp3',vibration:true,visibility:1},
+  {id:'geat_visita_1h',name:'Visita en una hora',description:'Tenés una visita en una hora',importance:5,sound:'visita_1h.mp3',vibration:true,visibility:1},
+  {id:'geat_seguimientos_hoy',name:'Seguimientos del día',description:'Tenés seguimientos para hoy',importance:4,sound:'seguimientos_hoy.mp3',vibration:true,visibility:1},
+  {id:'geat_visita_manana',name:'Visita de mañana',description:'Mañana tenés una visita',importance:4,sound:'visita_manana.mp3',vibration:true,visibility:1},
+  {id:'geat_lead_sin_contactar',name:'Lead sin contactar',description:'Tenés un lead sin contactar',importance:4,sound:'lead_sin_contactar.mp3',vibration:true,visibility:1},
+  {id:'geat_silencioso',name:'Avisos sin sonido',description:'Cuando ya sonaron los avisos del día',importance:3,vibration:false,visibility:1},
+  {id:'geat_info',name:'Resumen del día',description:'Informativo, sin sonido',importance:2,vibration:false,visibility:1}
+];
+function pushEnApk(){
+  try{const C=window.Capacitor;return !!(C&&C.isNativePlatform&&C.isNativePlatform()&&C.Plugins&&C.Plugins.PushNotifications);}
+  catch(e){return false;}
+}
+async function geatPushInit(){
+  if(!pushEnApk())return;
+  const P=window.Capacitor.Plugins.PushNotifications;
+  try{
+    for(const ch of PUSH_CANALES){try{await P.createChannel(ch);}catch(_e){}}
+    let st=await P.checkPermissions();
+    if(st.receive==='prompt'||st.receive==='prompt-with-rationale')st=await P.requestPermissions();
+    if(st.receive!=='granted')return;
+    if(!window._geatPushListeners){
+      window._geatPushListeners=true;
+      P.addListener('registration',async function(t){
+        try{
+          localStorage.setItem('geat_fcm_token',t.value);
+          await fetch(PUSH_URL,{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY},
+            body:JSON.stringify({action:'registrar',token:localStorage.getItem('geat_session_token'),fcm_token:t.value,app_version:'v302'})});
+        }catch(_e){}
+      });
+      P.addListener('pushNotificationActionPerformed',function(a){
+        try{
+          const d=(a&&a.notification&&a.notification.data)||{};
+          if(d.lead_id&&typeof openLeadDetail==='function')openLeadDetail(Number(d.lead_id));
+        }catch(_e){}
+      });
+      P.addListener('pushNotificationReceived',function(n){
+        try{
+          const d=(n&&n.data)||{};
+          toast((n.title||'Aviso')+(n.body?' · '+n.body:''),'ok');
+          if(d.canal&&d.canal!=='geat_info'&&d.canal!=='geat_silencioso'&&d.aviso){
+            const a=new Audio('sonidos/'+d.aviso+'.mp3');a.play().catch(function(){});
+          }
+        }catch(_e){}
+      });
+    }
+    await P.register();
+  }catch(_e){}
+}
+function geatPushBaja(){
+  try{
+    const t=localStorage.getItem('geat_fcm_token');
+    if(!t||!pushEnApk())return;
+    fetch(PUSH_URL,{method:'POST',keepalive:true,headers:{'Content-Type':'application/json',apikey:SB_KEY},
+      body:JSON.stringify({action:'baja',fcm_token:t})}).catch(function(){});
+  }catch(_e){}
+}
 /* ── v280 · INSTALAR COMO APP + MODO DE USO ───────────────────────────────
    El manifest y el SW existían pero el HTML no los enlazaba: Chrome nunca
    ofrecía instalar. Ahora: (1) banner chico "Instalar app" para TODOS los
@@ -4459,6 +4527,7 @@ function cerrarSesion(){
   if(typeof _grabacionActivaEnNavegador==='function'&&_grabacionActivaEnNavegador()){
     toast('Hay una grabación en curso — detenela antes de salir','error');return;
   }
+  try{geatPushBaja();}catch(_e){}       // v302 — este teléfono deja de recibir avisos de esta cuenta
   localStorage.removeItem('geat_session_token');
   localStorage.removeItem('geat_v52_session');
   location.reload();
@@ -4682,6 +4751,7 @@ function startApp(){
   document.getElementById('app').style.display='flex';
   document.getElementById('user-name').textContent=cu.nombre;
   try{pwaAlIniciarSesion();}catch(_e){}   // v280
+  try{geatPushInit();}catch(_e){}       // v302 — avisos push (solo en la APK)
   // Asistente IA flotante — visible para cualquier usuario logueado
   const _fab=document.getElementById('asistFab'); if(_fab)_fab.style.display='flex';
   // Admin tab

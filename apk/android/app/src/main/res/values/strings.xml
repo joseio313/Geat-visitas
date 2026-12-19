@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GEAT CRM</string>
+    <string name="title_activity_main">GEAT CRM</string>
+    <string name="package_name">com.geatconsulting.crm</string>
+    <string name="custom_url_scheme">com.geatconsulting.crm</string>
+</resources>

@@ -1,0 +1,18 @@
+{
+  "appId": "com.geatconsulting.crm",
+  "appName": "GEAT CRM",
+  "webDir": "www",
+  "server": {
+    "url": "https://joseio313.github.io/Geat-visitas/",
+    "cleartext": false,
+    "errorPath": "sin-conexion.html"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["alert", "sound"]
+    }
+  }
+}

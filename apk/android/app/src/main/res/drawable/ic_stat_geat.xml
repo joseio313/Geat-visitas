@@ -1,0 +1,5 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- casa: ícono chico de la barra de avisos (Android lo pinta en blanco) -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M12,3L2,11.5h3V21h5v-6h4v6h5v-9.5h3L12,3z"/>
+</vector>
