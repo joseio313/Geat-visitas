@@ -12,7 +12,7 @@ avisos push con voz.
 | Reglas de avisos (tablas, triggers, resumen 8:00) | `sql/v302_push_avisos.sql` | escrito, NO aplicado |
 | Envío por Firebase | `supabase/functions/geat-push` | escrito, NO desplegado |
 | Build automático | `.github/workflows/apk.yml` | corre en cada push a esta rama |
-| Audios de voz | `apk/android/app/src/main/res/raw/` y `sonidos/` | pendientes |
+| Audios de voz (OpenAI, voz coral) | `apk/android/app/src/main/res/raw/` y `sonidos/` | listos |
 
 ## Pasos de Firebase (los hace José Miguel, una sola vez)
 1. Entrar a https://console.firebase.google.com con la cuenta de Google de la empresa → **Crear proyecto** → nombre `GEAT CRM` → Analytics desactivado.

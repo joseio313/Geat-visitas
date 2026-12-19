@@ -1,2 +1,0 @@
-Acá van los 7 audios de voz (mismo nombre, .mp3 o .wav, sin espacios):
-lead_nuevo, leads_nuevos, visita_asignada, visita_1h, seguimientos_hoy, visita_manana, lead_sin_contactar
