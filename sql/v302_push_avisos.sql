@@ -1,6 +1,7 @@
 /* ════════════════════════════════════════════════════════════════════════════
    v302 — AVISOS PUSH CON VOZ PARA LA APK DEL CRM
-   ESTADO: PREPARADO, NO APLICADO. Se aplica solo con el sí de José Miguel.
+   ESTADO: FASE A APLICADA el 19-dic-2026 (secciones 1-10 y 13, sin triggers ni cron).
+   FASE B PENDIENTE de su sí: los CREATE TRIGGER (7 y 8) y los cron.alter_job (11 y 12).
 
    Qué hace
    - Nada consulta la base cada tanto para "ver si hay algo": los avisos nacen de
@@ -354,6 +355,12 @@ select cron.alter_job(job_id := (select jobid from cron.job where jobname = 'bot
 -- 12) Limpieza: la cola guarda 30 días (se suma al archivado semanal existente)
 select cron.alter_job(job_id := (select jobid from cron.job where jobname = 'archivar-notificaciones-semanal'),
   command := 'SELECT public.fn_archivar_notificaciones(30); DELETE FROM public.push_cola WHERE creado < now() - interval ''30 days'';');
+
+
+-- 13) Las funciones de push no se exponen por la API (anon/authenticated)
+revoke all on function public.fn_push_despachar(text), public.fn_push_encolar(text,text,text,text,text,bigint,text),
+  public.fn_push_resumen_diario(), public.fn_push_cada_15(), public.fn_push_cfg(text,text),
+  public.fn_push_en_silencio(), public.fn_push_excluido(text) from public, anon, authenticated;
 
 /* ── REVERSIÓN (si hay que apagar todo) ──────────────────────────────────────
    update app_config set value = 'false' where key = 'push_activo';   -- apagado inmediato

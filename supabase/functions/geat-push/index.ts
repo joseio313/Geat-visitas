@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 /* geat-push — v302 · avisos push de la APK del CRM (Firebase Cloud Messaging HTTP v1)
-   ESTADO: PREPARADO, NO DESPLEGADO.
+   ESTADO: DESPLEGADO 19-dic-2026 (fase de prueba), verify_jwt = false.
    Acciones:
      registrar  (desde la APK) { token: sesión geat-auth, fcm_token, app_version }
      baja       (desde la APK) { fcm_token }
@@ -95,7 +95,7 @@ async function enviarUno(token: string, m: any) {
   });
   if (r.ok) return { ok: true };
   const t = await r.text();
-  return { ok: false, status: r.status, invalido: r.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(t), error: t.slice(0, 300) };
+  return { ok: false, status: r.status, invalido: r.status === 404 || /UNREGISTERED/.test(t), error: t.slice(0, 300) };
 }
 
 Deno.serve(async (req) => {
