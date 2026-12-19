@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='302';
+  var CURRENT_VERSION='303';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -22563,6 +22563,8 @@ const CAT_SIN_RENDER='Falta render';
 function _catSinRender(m){return !_catImg(m);}
 function catAvisoRender(){toast(CAT_SIN_RENDER+': este modelo todavía no tiene imagen','error');}
 function _catImg(m){const a=m.imagenes;return (Array.isArray(a)&&a.length&&typeof a[0]==='string')?a[0]:'';}
+/* v303 — ficha de Arq. Maykol (render + planos + 'MODELO: X'): se envía ENTERA y solo se le suma el precio de la tabla central */
+function _catEsFicha(m){return /\/ficha_maykol\.jpg(\?|$)/.test(_catImg(m));}
 function _catPct(){
   if(_cat.bor&&_cat.bor.porcentaje!=null)return Number(_cat.bor.porcentaje);
   const v=Number(String(_cat.pct).replace(',','.'));
@@ -22654,7 +22656,7 @@ function _catGrid(verBor){
     const fondo=_CAT_FONDOS[Math.max(0,_cat.modelos.indexOf(m))%4];
     const comp=_cat.edit?_catComp(m):null;
     return '<div class="cat-card'+(_cat.sel===m.id?' sel':'')+'" onclick="catSel('+m.id+')">'
-      +'<div class="cat-img" style="'+(img?'background-image:url(&quot;'+_catE(img)+'&quot;)':'background:'+fondo)+'">'+(img?'':_CAT_SIL)
+      +'<div class="cat-img" style="'+(img?'background-image:url(&quot;'+_catE(img)+'&quot;)'+(_catEsFicha(m)?';background-position:center 82%':''):'background:'+fondo)+'">'+(img?'':_CAT_SIL)
       +(img?'<button class="cat-pick'+(en?' on':'')+'" title="'+(en?'Quitar de mi selección':'Agregar a mi selección')+'" onclick="event.stopPropagation();catPick('+m.id+')">'+(en?'✓':'+')+'</button>'
         :'<button class="cat-pick off" aria-disabled="true" title="'+CAT_SIN_RENDER+'" onclick="event.stopPropagation();catAvisoRender()">+</button>')+'</div>'
       +'<div class="cat-body"><div class="cat-name">'+_catE(m.nombre)+'</div>'
@@ -23087,6 +23089,7 @@ function _catLineasTxt(ctx,t,maxW,maxL){
 }
 /* alto natural de una tarjeta de 1080 px de ancho */
 function _catNat(m,img){
+  if(img&&_catEsFicha(m)){const rh=Math.round(1080*img.height/img.width);return {rh:rh,nl:1,h:rh,ficha:true};}
   const cx=document.createElement('canvas').getContext('2d');
   cx.font=_catFuente(800,72);
   const nl=_catLineasTxt(cx,m.nombre||'',620,2).length||1;
@@ -23111,6 +23114,7 @@ function _catPlano(ctx,x,y,w,h,dorm){
 }
 function _catDibujarCard(ctx,m,img,x,y,w,h,vista){
   const s=w/1080,W=1080,H=h/s,nat=_catNat(m,img);
+  if(nat.ficha){_catDibujarFicha(ctx,m,img,x,y,w,h,nat);return;}
   ctx.save();ctx.translate(x,y);ctx.scale(s,s);
   ctx.fillStyle=_CATC.bg;ctx.fillRect(0,0,W,H);
   ctx.strokeStyle=_CATC.line;ctx.lineWidth=3;ctx.strokeRect(1.5,1.5,W-3,H-3);
@@ -23162,6 +23166,31 @@ function _catDibujarCard(ctx,m,img,x,y,w,h,vista){
   ctx.fillStyle=_CATC.oro;ctx.font=_catFuente(800,36);ctx.textAlign='right';ctx.fillText('GEAT',W-48,H-40);
   ctx.restore();
 }
+/* v303 — ficha entera tal cual + etiqueta 'PRECIO USD …' abajo a la izquierda, con el estilo de las fichas de Maykol.
+   El precio sale de catalogo_modelos.precio_total_usd (tabla central). Sin precio cargado: la ficha va sola, sin etiqueta. */
+function _catDibujarFicha(ctx,m,img,x,y,w,h,nat){
+  const s=w/1080,W=1080,H=h/s;
+  ctx.save();ctx.translate(x,y);ctx.scale(s,s);
+  ctx.fillStyle=_CATC.gap;ctx.fillRect(0,0,W,H);
+  const oy=Math.max(0,(H-nat.rh)/2);
+  ctx.drawImage(img,0,oy,W,nat.rh);
+  if(m.precio_total_usd!=null&&isFinite(Number(m.precio_total_usd))){
+    const k=W/1530,fs=Math.round(64*k),bh=Math.round(110*k),bx=Math.round(84*k),by=Math.round(oy+nat.rh-104*k-bh);
+    const pad=Math.round(42*k),bar=Math.max(3,Math.round(9*k));
+    const t1='PRECIO ',t2='USD '+_catN(m.precio_total_usd,0);
+    ctx.font=_catFuente(300,fs);const w1=ctx.measureText(t1).width;
+    ctx.font=_catFuente(700,fs);const w2=ctx.measureText(t2).width;
+    const bw=Math.round(bar+pad+w1+w2+pad);
+    ctx.fillStyle='rgba(70,74,80,0.84)';ctx.fillRect(bx,by,bw,bh);
+    ctx.fillStyle='#F5C400';ctx.fillRect(bx,by,bar,bh);
+    ctx.fillStyle='#FFFFFF';ctx.textAlign='left';ctx.textBaseline='middle';
+    const ty=by+bh/2+1;
+    ctx.font=_catFuente(300,fs);ctx.fillText(t1,bx+bar+pad,ty);
+    ctx.font=_catFuente(700,fs);ctx.fillText(t2,bx+bar+pad+w1,ty);
+    ctx.textBaseline='alphabetic';
+  }
+  ctx.restore();
+}
 /* bloque de marca para el hueco libre de la grilla */
 function _catDibujarMarca(ctx,x,y,w,h){
   ctx.save();ctx.translate(x,y);
@@ -23177,7 +23206,7 @@ function _catDibujarMarca(ctx,x,y,w,h){
 }
 async function _catComponer(ids,vista){
   const ms=ids.map(id=>_cat.modelos.find(x=>x.id===id)).filter(Boolean);
-  try{await Promise.all([document.fonts.load('800 72px Montserrat'),document.fonts.load('600 40px Montserrat'),document.fonts.load('500 40px Montserrat')]);}catch(e){}
+  try{await Promise.all([document.fonts.load('800 72px Montserrat'),document.fonts.load('600 40px Montserrat'),document.fonts.load('500 40px Montserrat'),document.fonts.load('300 45px Montserrat'),document.fonts.load('700 45px Montserrat')]);}catch(e){}
   const imgs=await Promise.all(ms.map(m=>_catCargarImg(_catImg(m))));
   const nats=ms.map((m,i)=>_catNat(m,imgs[i]));
   const n=ms.length;
