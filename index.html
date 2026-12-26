@@ -3345,7 +3345,7 @@ async function geatPushInit(){
         try{
           localStorage.setItem('geat_fcm_token',t.value);
           await fetch(PUSH_URL,{method:'POST',headers:{'Content-Type':'application/json',apikey:SB_KEY},
-            body:JSON.stringify({action:'registrar',token:localStorage.getItem('geat_session_token'),fcm_token:t.value,app_version:'v302'})});
+            body:JSON.stringify({action:'registrar',token:localStorage.getItem('geat_session_token'),fcm_token:t.value,app_version:'v305'})});
         }catch(_e){}
       });
       P.addListener('pushNotificationActionPerformed',function(a){
@@ -21771,6 +21771,12 @@ async function _asistLlamarClaudeImg(systemPrompt,pregunta,imgB64){
 const CV_PANEL_URL=SB_URL+'/functions/v1/geat-cv-panel';
 const CV_ANALISIS_URL=SB_URL+'/functions/v1/geat-cv-analisis';
 let _cvPin=null,_cvData=null,_cvFilCampana='',_cvFilPerfil='',_cvFilEstado='',_cvFilBusca='',_cvPendientes=null;
+/* v305 — el CEO (colaboradores.id 1) entra a Reclutamiento con su sesion, sin PIN.
+   geat-cv-panel v12 valida el token en el servidor y solo acepta ese id; el resto sigue con PIN.
+   Si la sesion falla una vez, se vuelve al PIN (no reintenta en bucle). */
+const CV_PIN_SESION='__sesion__';
+let _cvSesionFallo=false;
+function _cvSinPinOk(){return !_cvSesionFallo&&!!cu&&Number(cu.id)===1&&!!localStorage.getItem('geat_session_token');}
 /* v148: etapas del pipeline de reclutamiento, cada una con su color */
 const _CV_ETAPAS=[
   {v:'nuevo',l:'Nuevo',c:'var(--gold)'},
@@ -21845,6 +21851,7 @@ function _cvEsTop(c){
 }
 
 async function _cvCall(payload,timeoutMs){
+  if(payload&&payload.pin===CV_PIN_SESION){payload=Object.assign({},payload);delete payload.pin;payload.token=localStorage.getItem('geat_session_token');}
   const ctrl=timeoutMs?new AbortController():null;
   const t=ctrl?setTimeout(()=>ctrl.abort(),timeoutMs):null;
   try{
@@ -21857,6 +21864,7 @@ function renderReclutamiento(){
   if(!_cvPuedePanel()){toast('Solo administración','error');return;}
   const box=document.getElementById('rec-body');
   if(!box)return;
+  if(!_cvPin&&_cvSinPinOk())_cvPin=CV_PIN_SESION;   /* v305 */
   if(!_cvPin){
     box.innerHTML=`
       <div style="max-width:340px;margin:30px auto;background:var(--gray-800);border:1px solid var(--gold);border-radius:16px;padding:24px;text-align:center">
@@ -21885,6 +21893,7 @@ async function _cvCargar(){
   let r=null;
   try{r=await _cvCall({pin:_cvPin});}catch(e){}
   if(!r||!r.ok){
+    if(_cvPin===CV_PIN_SESION)_cvSesionFallo=true;   /* v305: vuelve al PIN */
     _cvPin=null;_cvData=null;
     toast((r&&r.error)||'No se pudo cargar Reclutamiento','error');
     renderReclutamiento();
