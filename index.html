@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='308';
+  var CURRENT_VERSION='309';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -21823,7 +21823,7 @@ function _cvWaMsg(c){
   const sinCV=_cvNorm(c.bandera).includes('sin cv adjunto');
   const hola='Hola '+nom+', le escribimos de GEAT Construcción. ';
   if(sinCV)return hola+'Recibimos su postulación'+alPuesto+', pero llegó sin el CV adjunto. Reenvíelo a talentos@geatconsulting.com para avanzar. Gracias.';
-  if(esAsesor)return hola+'Recibimos su postulación'+alPuesto+'. Quisiéramos coordinar una llamada breve. ¿Nos confirma qué día y a qué hora le queda bien?'+(sinPret?' También, para avanzar, ¿nos indica su pretensión salarial (Bs/mes)?':'');
+  if(esAsesor)return hola+'Recibimos su postulación'+alPuesto+'. Quisiéramos coordinar una llamada breve. ¿Nos confirma qué día y a qué hora le queda bien?'+(sinPret?' También, para avanzar, ¿nos indica su pretensión salarial (Bs/mes) y su disponibilidad?':'');
   if(sinPret)return hola+'Por su postulación'+alPuesto+' en Santa Cruz, para avanzar necesitamos su pretensión salarial (Bs/mes). Quedamos atentos.';
   const paso=_cvNorm(titulo).includes('arquitecto')?'una evaluación técnica presencial':'una entrevista presencial';
   return hola+'Su perfil avanzó a la siguiente etapa del proceso'+(puesto?' de '+puesto:'')+'. Queremos coordinar '+paso+' en nuestras oficinas (Torres Evolution, Santa Cruz). ¿Qué día y horario le acomoda?';
