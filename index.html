@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='309';
+  var CURRENT_VERSION='310';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -5897,7 +5897,9 @@ async function _bdgRecAma(){
     if(r&&r.ok)_cvData=r;
   }
   if(!_cvData||!Array.isArray(_cvData.cvs))return 0;
-  return _cvData.cvs.filter(function(c){return (c.estado||'nuevo')==='nuevo';}).length;
+  /* v310: cuenta solo las campañas de CV_BADGE_CAMPANAS; si no encuentra ninguna, cuenta todas */
+  const ids=_cvBadgeCampanas();
+  return _cvData.cvs.filter(function(c){return !_cvAtendido(c)&&(!ids.length||ids.includes(String(c.campana_id)));}).length;
 }
 
 /* ── NAVEGACIÓN AL TOCAR UN BADGE ────────────────────────────────────────
@@ -6008,9 +6010,10 @@ function _bdgDefs(){
 
   {k:'reclutamiento',tabId:'tab-reclutamiento',screen:'screen-reclutamiento',
    rojo:null, ama:_bdgRecAma,
-   tAma:'Postulantes sin evaluar',
+   tAma:'Postulantes por atender',
    irAma:function(){
-     _cvFilEstado='nuevo';
+     _cvFilEstado='';_cvFilPerfil='';_cvFilBusca='';_cvVista='falta';   /* v310: abre justo lo que cuenta el numero */
+     _cvFilCampana=_cvBadgeCampanas()[0]||'';
      _bdgIrPestana('tab-reclutamiento');
    }}
   ];
@@ -21911,6 +21914,7 @@ async function _cvCargar(){
   }
   _cvData=r;
   _cvRender();
+  refrescarBadges();   /* v310: el contador del menu baja al momento */
 }
 
 /* v154: dispara el procesamiento de correos nuevos en Gmail (accion:'procesar', hasta 90s). */
@@ -21938,6 +21942,40 @@ async function _cvProcesar(){
   }
 }
 
+/* v310 — ATENDIDO = tiene otra etapa que no es Nuevo, o una nota escrita por una persona.
+   Las notas que pone el sistema (repostulacion, reciclado de otra campaña) no cuentan.
+   Dos botones arriba de la lista: 'Por atender' (el que abre) y 'Ya atendidos'. */
+let _cvVista='falta';
+/* Campañas (rec_campanas.codigo) que suman en el numero del menu. */
+const CV_BADGE_CAMPANAS=['ASE-COM'];
+function _cvBadgeCampanas(){return ((_cvData&&_cvData.campanas)||[]).filter(k=>CV_BADGE_CAMPANAS.includes(k.codigo)).map(k=>String(k.id));}
+function _cvNotaPropia(c){
+  return String((c&&c.notas)||'').split(/\r?\n/).map(x=>x.trim())
+    .filter(x=>x&&!x.startsWith('🚩 REPOSTULACIÓN')&&!/^\[\d\d\/\d\d\] Reciclado desde campa/i.test(x)).join(' ');
+}
+function _cvAtendido(c){return (c.estado||'nuevo')!=='nuevo'||!!_cvNotaPropia(c);}
+function cvVista(v){_cvVista=v==='hechos'?'hechos':'falta';_cvRenderGrid();}
+/* Lo baja sin escribir nota ni cambiar la etapa: deja "✓ Visto DD/MM" en las notas internas. */
+async function cvMarcarVisto(id){
+  if(!cu||cu.rol!=='admin'){toast('Solo administración','error');return;}
+  if(!_cvPin){toast('Reingresá tu PIN para operar','error');renderReclutamiento();return;}
+  const c=(((_cvData&&_cvData.cvs)||[])).find(x=>String(x.id)===String(id));
+  if(!c){toast('Postulación no encontrada','error');return;}
+  const f=ymdLocal(new Date()).split('-');
+  const previa=String(c.notas||'').trim();
+  const nota=(previa?previa+'\n':'')+'✓ Visto '+f[2]+'/'+f[1];
+  try{
+    const r=await _cvCall({pin:_cvPin,accion:'nota',id:id,nota:nota});
+    if(!r||!r.ok)throw new Error((r&&r.error)||'No se pudo marcar como visto');
+    c.notas=nota;
+    toast('✓ Visto · pasó a Ya atendidos');
+    const m=document.getElementById('modalCV');
+    if(m&&m.classList.contains('show'))closeModal('modalCV');
+    _cvRenderGrid();
+    refrescarBadges();
+  }catch(e){toast('Error: '+e.message,'error');}
+}
+
 function _cvFiltrados(){
   const cvs=(_cvData&&_cvData.cvs)||[];
   const q=_cvNorm(_cvFilBusca).trim();
@@ -21952,9 +21990,28 @@ function _cvRenderGrid(){
   const grid=document.getElementById('cv-grid');
   if(!grid)return;
   const fil=_cvFiltrados();
-  grid.innerHTML=fil.map(c=>_cvRow(c)).join('')||'<div style="color:var(--gray-400);padding:36px;text-align:center">Sin postulaciones con esos filtros</div>';
+  /* v310: con texto de busqueda o una etapa que no es Nuevo se muestran los dos grupos juntos,
+     para no esconder resultados. Si no, se ve el grupo del boton elegido. */
+  const falta=fil.filter(c=>!_cvAtendido(c)),hechos=fil.filter(c=>_cvAtendido(c));
+  const juntos=!!_cvNorm(_cvFilBusca).trim()||(!!_cvFilEstado&&_cvFilEstado!=='nuevo');
+  const aviso=t=>'<div style="color:var(--gray-400);padding:30px;text-align:center">'+t+'</div>';
+  const vista=document.getElementById('cv-vista');
+  if(vista){
+    const bt=(v,t)=>'<button type="button" class="btn '+(_cvVista===v?'btn-primary':'btn-ghost')+'" style="font-size:12px;padding:9px 16px" onclick="cvVista(\''+v+'\')">'+t+'</button>';
+    vista.style.display=juntos?'none':'flex';
+    vista.innerHTML=bt('falta','Por atender ('+falta.length+')')+bt('hechos','✓ Ya atendidos ('+hechos.length+')');
+  }
+  let h='';
+  if(!fil.length)h=aviso('Sin postulaciones con esos filtros');
+  else if(juntos){
+    h=falta.map(c=>_cvRow(c)).join('');
+    if(hechos.length)h+='<div style="padding:12px 14px;font-size:12px;font-weight:700;color:var(--gray-200);background:var(--gray-800)">✓ Ya atendidos ('+hechos.length+')</div>'+hechos.map(c=>_cvRow(c)).join('');
+  }
+  else if(_cvVista==='hechos')h=hechos.map(c=>_cvRow(c)).join('')||aviso('Todavía no atendiste a nadie con estos filtros');
+  else h=falta.map(c=>_cvRow(c)).join('')||aviso('✅ No queda nadie por atender con estos filtros');
+  grid.innerHTML=h;
   const cnt=document.getElementById('cv-count');
-  if(cnt)cnt.textContent=fil.length+' resultado'+(fil.length===1?'':'s');
+  if(cnt)cnt.textContent=falta.length+' por atender · '+hechos.length+' atendido'+(hechos.length===1?'':'s');
 }
 
 function _cvRender(){
@@ -21985,6 +22042,7 @@ function _cvRender(){
       <button type="button" class="btn btn-ghost btn-sm" onclick="_cvCargar()">↺ Actualizar</button>
     </div>
     <div id="cv-warn">${_cvWarnHTML()}</div>
+    <div id="cv-vista" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"></div>
     <div id="cv-grid" class="cv-list"></div>`;
   _cvMenuInit();
   _cvRenderGrid();
@@ -22377,6 +22435,7 @@ function _cvRow(c){
   const tel=_cvTelWa(c.telefono);
   const arch=_cvUrlCV(c).href;   /* v236 — Drive primero, Supabase de respaldo */
   const mail=String(c.email||'').trim();
+  const nProp=_cvNotaPropia(c),atendido=_cvAtendido(c);   /* v310 */
   const reciente=c.created_at&&(Date.now()-new Date(c.created_at).getTime())<86400000;
   const sc=p>=80?'var(--gold)':(p>=60?'var(--gray-200)':'var(--gray-400)');
   const pret=c.pretension_bs!=null&&c.pretension_bs!==''?_cvEsc(c.pretension_bs)+' Bs':'—';
@@ -22384,9 +22443,10 @@ function _cvRow(c){
     (c.anos_obra!=null&&c.anos_obra!==''?_cvEsc(c.anos_obra)+'a obra':'s/obra'),
     _cvEsc(c.perfil||'—')].concat(reciente?['🕐']:[]).join(' · ')
     +(pend?' · <span class="cv-flag">⏳ Se puntúa solo</span>':(c.bandera?' · <span class="cv-flag">🚩 '+_cvEsc(c.bandera)+'</span>':''))
-    +(_cvRepost(c)?' · <span class="cv-flag">🔁 Repostulación</span>':'');
+    +(_cvRepost(c)?' · <span class="cv-flag">🔁 Repostulación</span>':'')
+    +(nProp?' · <span style="color:var(--gray-200)">📝 '+_cvEsc(nProp.length>90?nProp.slice(0,90)+'…':nProp)+'</span>':'');
   const links=_cvParseLinks(c.links_detectados).slice(0,2);
-  const sinExtra=!mail&&!arch&&links.length===0;
+  const sinExtra=!mail&&!arch&&links.length===0&&atendido;
   return `
   <div class="cv-row${esTop?' cv-top':''}${est==='descartado'?' cv-desc':''}" onclick="abrirCVModal('${id}')">
     <div class="cv-score" style="color:${sc}">${pend?'<span style="font-size:9px;font-weight:700;color:var(--gray-400);white-space:nowrap">Pendiente</span>':p}${esTop?'<span class="cv-star">⭐</span>':''}</div>
@@ -22404,6 +22464,7 @@ function _cvRow(c){
       <div class="cv-menuwrap">
         <button type="button" class="cv-ic" title="Más" onclick="_cvMenuToggle('${id}',event)">⋯</button>
         <div class="cv-menu-pop" id="cv-menu-${id}">
+          ${atendido?'':`<a href="#" onclick="event.preventDefault();event.stopPropagation();_cvMenuClose();cvMarcarVisto('${id}')">✓ Marcar visto</a>`}
           ${mail?`<a href="https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(mail)}" target="_blank" rel="noopener" onclick="event.stopPropagation();_cvMenuClose()">📧 Email</a>`:''}
           ${arch?`<a href="#" onclick="event.preventDefault();event.stopPropagation();_cvMenuClose();cvVerCV('${id}')">📄 Ver CV</a>`:''}
           ${links.map(l=>`<a href="${_cvEsc(l.href)}" target="_blank" rel="noopener" title="${_cvEsc(l.href)}" onclick="event.stopPropagation();_cvMenuClose()">🔗 ${_cvEsc(l.dom)}</a>`).join('')}
@@ -22514,6 +22575,7 @@ function abrirCVModal(id){
     <textarea id="cv-nota-input" class="form-control" rows="3" placeholder="Notas confidenciales sobre el candidato...">${_cvEsc(c.notas||'')}</textarea>
     <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;align-items:center">
       <button type="button" class="btn btn-primary btn-sm" onclick="cvGuardarNota('${idA}')">💾 Guardar nota</button>
+      ${_cvAtendido(c)?'':`<button type="button" class="btn btn-ghost btn-sm" onclick="cvMarcarVisto('${idA}')">✓ Marcar visto</button>`}
       ${_cvTelWa(c.telefono)
         ?`<button type="button" class="btn btn-ghost btn-sm cv-wa" title="WhatsApp" onclick="cvWhatsApp('${idA}')">📱 WhatsApp</button>`
         :`<button type="button" class="btn btn-ghost btn-sm" title="Sin teléfono" disabled style="opacity:.45;cursor:not-allowed">📱 WhatsApp</button>`}
@@ -22547,6 +22609,8 @@ async function cvGuardarNota(id){
     toast('📝 Nota guardada');
     const c=(((_cvData&&_cvData.cvs)||[])).find(x=>String(x.id)===String(id));
     if(c)c.notas=nota;
+    _cvRenderGrid();      /* v310: con nota pasa a Ya atendidos */
+    refrescarBadges();
   }catch(e){toast('Error: '+e.message,'error');}
 }
 
