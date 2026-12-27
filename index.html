@@ -3044,7 +3044,7 @@ body.tema-cap .btn-primary,body.tema-cap .btn-secondary,body.tema-cap .btn-ghost
    3. Si después de recargar sigue el skew, muestra toast manual, nunca loopea.
 ════════════════════════════════════════ */
 (function(){
-  var CURRENT_VERSION='310';
+  var CURRENT_VERSION='311';
   /* v157 — el <title> y el subtítulo del login decían "v80" hardcodeado desde la v80:
      mentían en cada diagnóstico de deploy. Ahora leen la versión real. */
   try{
@@ -21816,7 +21816,8 @@ function _cvTelWa(t){
    v307: el puesto sale de la campaña de cada postulación (antes decía siempre Arquitecto de Obra).
    Trato de usted. Asesor comercial: se coordina llamada y, si falta, se pide la pretensión. */
 function _cvWaMsg(c){
-  const nom=String(c.nombre||'').trim().split(/\s+/)[0]||'';
+  let nom=String(c.nombre||'').trim().split(/\s+/)[0]||'';
+  if(nom===nom.toUpperCase()||nom===nom.toLowerCase())nom=nom.charAt(0).toUpperCase()+nom.slice(1).toLowerCase(); /* v311 */
   const camp=((_cvData&&_cvData.campanas)||[]).find(k=>String(k.id)===String(c.campana_id));
   const titulo=String((camp&&(camp.nombre||camp.titulo))||'').replace(/\s*\b20\d\d\b\s*/g,' ').trim();
   const esAsesor=_cvNorm(titulo).includes('asesor');
@@ -21824,12 +21825,12 @@ function _cvWaMsg(c){
   const alPuesto=puesto?' al puesto de '+puesto:'';
   const sinPret=c.pretension_bs==null||c.pretension_bs==='';
   const sinCV=_cvNorm(c.bandera).includes('sin cv adjunto');
-  const hola='Hola '+nom+', le escribimos de GEAT Construcción. ';
-  if(sinCV)return hola+'Recibimos su postulación'+alPuesto+', pero llegó sin el CV adjunto. Reenvíelo a talentos@geatconsulting.com para avanzar. Gracias.';
-  if(esAsesor)return hola+'Recibimos su postulación'+alPuesto+'. Quisiéramos coordinar una llamada breve. ¿Nos confirma qué día y a qué hora le queda bien?'+(sinPret?' También, para avanzar, ¿nos indica su pretensión salarial (Bs/mes) y su disponibilidad?':'');
-  if(sinPret)return hola+'Por su postulación'+alPuesto+' en Santa Cruz, para avanzar necesitamos su pretensión salarial (Bs/mes). Quedamos atentos.';
+  const hola='Hola '+nom+', te escribimos de GEAT Construcción. ';
+  if(sinCV)return hola+'Recibimos tu postulación'+alPuesto+', pero llegó sin el CV adjunto. Reenvíalo a talentos@geatconsulting.com para avanzar. Gracias.';
+  if(esAsesor)return hola+'Recibimos tu postulación'+alPuesto+'. Quisiéramos coordinar una llamada breve. ¿Nos confirmas qué día y a qué hora te queda bien?'+(sinPret?' También, para avanzar, ¿nos indicas tu pretensión salarial y tu disponibilidad?':'')+' Saludos cordiales.';
+  if(sinPret)return hola+'Por tu postulación'+alPuesto+' en Santa Cruz, para avanzar necesitamos tu pretensión salarial (Bs/mes). Quedamos atentos.';
   const paso=_cvNorm(titulo).includes('arquitecto')?'una evaluación técnica presencial':'una entrevista presencial';
-  return hola+'Su perfil avanzó a la siguiente etapa del proceso'+(puesto?' de '+puesto:'')+'. Queremos coordinar '+paso+' en nuestras oficinas (Torres Evolution, Santa Cruz). ¿Qué día y horario le acomoda?';
+  return hola+'Tu perfil avanzó a la siguiente etapa del proceso'+(puesto?' de '+puesto:'')+'. Queremos coordinar '+paso+' en nuestras oficinas (Torres Evolution, Santa Cruz). ¿Qué día y horario te acomoda?';
 }
 /* v162: abre WhatsApp con el mensaje precargado y EDITABLE. No envía nada:
    el envío siempre lo confirma el usuario dentro de WhatsApp.
